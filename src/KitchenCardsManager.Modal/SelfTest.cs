@@ -1494,6 +1494,8 @@ internal sealed class SelfTest : MonoBehaviour
 			Assert(UnlockHelpers.GetEnabledState(card) == before, "second undo");
 			return undone;
 		});
+		// The undo notice in the status bar (shown for 4 s) as a picture.
+		yield return CaptureNotice(modal, "undo_toast.png", undonePrefix);
 		if (UnlockHelpers.GetEnabledState(card) != before)
 		{
 			modal.TestClick(card.ID);
@@ -1760,6 +1762,7 @@ internal sealed class SelfTest : MonoBehaviour
 		bool removed = !CardCatalog.ReadActiveIds().Contains(id);
 		string notice = modal.NoticeText;
 		Check("undo.run.undo", removed && modal.RedoCount == 1 && notice.StartsWith(CMText.Get("undo.done", ""), StringComparison.Ordinal) && notice.Contains(CMText.Get("undo.run.parcels")) == delivered, "delivered=" + delivered + " notice '" + notice + "'");
+		yield return CaptureNotice(modal, "undo_toast_run.png", CMText.Get("undo.done", ""));
 		if (!removed)
 		{
 			yield break;
@@ -1788,6 +1791,68 @@ internal sealed class SelfTest : MonoBehaviour
 		}
 		Check("undo.run.restored", !CardCatalog.ReadActiveIds().Contains(id), "card still in the run");
 		modal.TestClearUndo();
+		yield return UndoRunDeliveredCheck(modal);
+	}
+
+	/// <summary>
+	/// "+ Run" of a dish whose essentials are missing posts parcels; its undo then says the delivered
+	/// appliances stay (the plain "+ Run" above posts nothing and must not say so).
+	/// </summary>
+	private IEnumerator UndoRunDeliveredCheck(CardsModal modal)
+	{
+		HashSet<int> current = CardCatalog.ReadActiveIds();
+		Dish dish = UnlockHelpers.GetDisplayUnlocksEnumerable().OfType<Dish>().Where((Dish d) => Addable(d, current) && (CardsManagerController.TestPlan(d, emptyKitchen: false)?.Count ?? 0) > 0).LastOrDefault();
+		if (dish == null)
+		{
+			Skip("undo.run.delivered", "no addable dish with missing essentials");
+			yield break;
+		}
+		int id = dish.ID;
+		List<Entity> delivered = new List<Entity>();
+		modal.TestClearUndo();
+		try
+		{
+			yield return Seconds(1f);
+			modal.TestChangeRun(id);
+			yield return WaitFor(() => modal.UndoCount == 1 && !CardsNet.IsPending(id), 30f);
+			delivered.AddRange(CardsManagerController.LastDeliveryEntities);
+			bool added = CardCatalog.ReadActiveIds().Contains(id);
+			Check("undo.run.delivered.add", added && UndoEntry.MentionsDelivery(modal.NoticeText), dish.Name + " (" + id + "): " + modal.NoticeText);
+			if (added)
+			{
+				yield return Seconds(1f);
+				modal.TestUndo();
+				yield return WaitFor(() => modal.RedoCount == 1 && !CardsNet.IsPending(id), 30f);
+				string notice = modal.NoticeText;
+				bool removed = !CardCatalog.ReadActiveIds().Contains(id);
+				Check("undo.run.delivered.undo", removed && modal.RedoCount == 1 && notice.StartsWith(CMText.Get("undo.done", ""), StringComparison.Ordinal) && notice.Contains(CMText.Get("undo.run.parcels")), "notice '" + notice + "'");
+				yield return CaptureNotice(modal, "undo_toast_parcels.png", CMText.Get("undo.done", ""));
+				if (!removed && CardsManagerController.RemoveProgressionUnlock(id, out var _))
+				{
+					yield return WaitFor(() => !CardCatalog.ReadActiveIds().Contains(id) && !CardsNet.IsPending(id), 30f);
+				}
+			}
+			Check("undo.run.delivered.restored", !CardCatalog.ReadActiveIds().Contains(id), "card still in the run");
+		}
+		finally
+		{
+			Log("INFO undo.run.delivered: removed " + CardsManagerController.TestDestroy(delivered) + " parcel(s) the self-test caused");
+			modal.TestClearUndo();
+		}
+	}
+
+	/// <summary>Offscreen picture of the window while the status bar still shows a notice starting with <paramref name="prefix" />.</summary>
+	private IEnumerator CaptureNotice(CardsModal modal, string fileName, string prefix)
+	{
+		string notice = modal.NoticeText;
+		bool ok = false;
+		string message = "";
+		yield return modal.CaptureTo(Path.Combine(OutputDirectory, fileName), delegate(bool success, string result)
+		{
+			ok = success;
+			message = result;
+		});
+		Check("screenshot " + fileName, ok && notice.StartsWith(prefix, StringComparison.Ordinal) && modal.StatusText.Contains(CMText.Escape(notice)), message + " notice '" + notice + "'");
 	}
 
 	private static string Describe(CardsResult result)
