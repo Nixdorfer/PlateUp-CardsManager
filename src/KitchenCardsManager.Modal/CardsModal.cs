@@ -143,6 +143,20 @@ public class CardsModal : MonoBehaviour
 
 	private const float TooltipWidth = 340f;
 
+	private const float PictureX = 8f;
+
+	private const float PictureY = 8f;
+
+	private const float PictureWidth = 130f;
+
+	private const float PictureHeight = 138f;
+
+	private const int HoverCard = 0;
+
+	private const int HoverAuto = 1;
+
+	private const int HoverRun = 2;
+
 	private static readonly Color Panel = new Color(0.1f, 0.08f, 0.2f, 0.98f);
 
 	private static readonly Color Dark = new Color(0.05f, 0.04f, 0.11f, 0.98f);
@@ -255,6 +269,30 @@ public class CardsModal : MonoBehaviour
 
 	private bool _capturing;
 
+	private int _hoverPart;
+
+	private int _hoverMode = -1;
+
+	private string _autoOnLabel = "";
+
+	private string _autoOffLabel = "";
+
+	private int _shownMode = -1;
+
+	private bool _shownHost;
+
+	private string _shownWarning;
+
+	private int _statusVisible = -1;
+
+	private int _statusTotal = -1;
+
+	private string _statusQuery;
+
+	private string _statusNotice;
+
+	private bool _statusNoticeShown;
+
 	/// <summary>
 	/// True while the cards window is open. Other mods can read this (for example to ignore the
 	/// mouse wheel for camera zoom while the window is scrolling).
@@ -263,14 +301,76 @@ public class CardsModal : MonoBehaviour
 
 	internal static CardsModal Instance => _instance;
 
+	/// <summary>Frame of the window object's last Update (the F7 hotkey is read there).</summary>
+	internal static int LastUpdateFrame { get; private set; } = -1;
+
+	/// <summary>How many times the window object had to be (re)created by the self-heal hook.</summary>
+	internal static int HealCount { get; private set; }
+
+	private static bool _healHooked;
+
+	private static float _nextHeal;
+
+	private static int _createdFrame;
+
 	internal static void EnsureCreated()
 	{
 		if (_instance == null)
 		{
 			GameObject gameObject = new GameObject("Cards Manager Window");
 			UnityEngine.Object.DontDestroyOnLoad(gameObject);
+			_createdFrame = Time.frameCount;
 			_instance = gameObject.AddComponent<CardsModal>();
 			OperationLog.Initialise();
+		}
+	}
+
+	/// <summary>
+	/// A MonoBehaviour created during mod activation is destroyed by the game's boot sequence (or never
+	/// ticks), which would leave F7 dead until the window is opened from a menu. So the window object is
+	/// created lazily from a per-frame render callback once the boot is over, and recreated whenever it
+	/// disappears or stops updating.
+	/// </summary>
+	internal static void HookSelfHeal()
+	{
+		if (!_healHooked)
+		{
+			_healHooked = true;
+			Application.onBeforeRender += Heal;
+		}
+	}
+
+	private static void Heal()
+	{
+		try
+		{
+			bool alive = _instance != null;
+			if (alive && Time.frameCount - Math.Max(LastUpdateFrame, _createdFrame) < 60)
+			{
+				return;
+			}
+			if (Time.realtimeSinceStartup < _nextHeal)
+			{
+				return;
+			}
+			_nextHeal = Time.realtimeSinceStartup + 1f;
+			// Objects created while the game is still booting are destroyed by it; wait for the title screen.
+			if (GameInfo.CurrentScene == SceneType.Null && UnityEngine.Object.FindObjectOfType<MainMenuView>() == null)
+			{
+				return;
+			}
+			if (alive)
+			{
+				Main.LogWarning("Cards window object stopped updating; recreating it.");
+				UnityEngine.Object.Destroy(_instance.gameObject);
+				_instance = null;
+			}
+			EnsureCreated();
+			HealCount++;
+		}
+		catch (Exception ex)
+		{
+			Main.LogError("Cards window self-heal: " + ex.Message);
 		}
 	}
 
@@ -318,9 +418,11 @@ public class CardsModal : MonoBehaviour
 
 	private void Update()
 	{
+		LastUpdateFrame = Time.frameCount;
 		try
 		{
 			CardsInputBlocker.Ensure();
+			FitWindow();
 			if (Input.GetKeyDown(KeyCode.F7) && !OtherTextFieldFocused())
 			{
 				Toggle();
@@ -347,6 +449,8 @@ public class CardsModal : MonoBehaviour
 			{
 				_nextActiveRead = Time.unscaledTime + 0.5f;
 				ReadActive();
+				// Host / client status can change while the window is open.
+				RefreshMode();
 			}
 			if (_badgeRevision != Main.SettingsRevision || _operationRevision != OperationLog.Revision)
 			{
@@ -403,6 +507,8 @@ public class CardsModal : MonoBehaviour
 		IsOpen = true;
 		CardsInputBlocker.MoveToFront();
 		_root.SetActive(value: true);
+		Canvas.ForceUpdateCanvases();
+		FitWindow();
 		if (!string.IsNullOrEmpty(category))
 		{
 			_search.text = "";
@@ -470,6 +576,25 @@ public class CardsModal : MonoBehaviour
 		Refresh(resetScroll: true);
 	}
 
+	/// <summary>
+	/// The window has a fixed layout of <see cref="Width" /> x <see cref="Height" /> canvas units. On
+	/// screens that are not 16:9 (ultra-wide, 4:3) the canvas is smaller than that in one direction, so
+	/// the window is scaled down uniformly to fit.
+	/// </summary>
+	private void FitWindow()
+	{
+		if (_window == null || _root == null)
+		{
+			return;
+		}
+		Vector2 size = ((RectTransform)_root.transform).rect.size;
+		float scale = CardRules.FitScale(size.x, size.y, Width, Height, 8f);
+		if (Mathf.Abs(_window.localScale.x - scale) > 0.001f)
+		{
+			_window.localScale = new Vector3(scale, scale, 1f);
+		}
+	}
+
 	private static void EnsureEventSystem()
 	{
 		if (EventSystem.current == null)
@@ -505,6 +630,11 @@ public class CardsModal : MonoBehaviour
 		{
 			_font = LoadFont();
 		}
+		_autoOffLabel = CMText.Get("btn.autoadd");
+		_autoOnLabel = "√ " + _autoOffLabel;
+		_shownMode = -1;
+		_statusVisible = -1;
+		HideTooltip();
 		_root = new GameObject("Cards Manager Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
 		_root.transform.SetParent(base.transform, worldPositionStays: false);
 		Canvas canvas = _root.GetComponent<Canvas>();
@@ -540,6 +670,18 @@ public class CardsModal : MonoBehaviour
 			{
 				SetMode(mode);
 			});
+			CellPointer modePointer = _modeButtons[i].gameObject.AddComponent<CellPointer>();
+			modePointer.Enter = delegate
+			{
+				ShowModeTooltip(mode);
+			};
+			modePointer.Exit = delegate
+			{
+				if (_hoverMode == mode)
+				{
+					HideTooltip();
+				}
+			};
 		}
 		_search = MakeSearchField(w, 330f, 10f, 420f, 44f);
 		_search.onValueChanged.AddListener(delegate
@@ -588,7 +730,7 @@ public class CardsModal : MonoBehaviour
 			HideTooltip();
 		});
 		GridLayoutGroup grid = _gridContent.gameObject.AddComponent<GridLayoutGroup>();
-		grid.cellSize = new Vector2(146f, 204f);
+		grid.cellSize = new Vector2(146f, 236f);
 		grid.spacing = new Vector2(10f, 10f);
 		grid.padding = new RectOffset(10, 10, 10, 10);
 		grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
@@ -782,54 +924,60 @@ public class CardsModal : MonoBehaviour
 		{
 		}
 		cell.SwatchColour = Color.Lerp(swatch, new Color(0.1f, 0.1f, 0.15f, 1f), 0.35f);
-		cell.Swatch = Place(Box(gameObject.transform, "Swatch", cell.SwatchColour), 8f, 8f, 130f, 120f).GetComponent<Image>();
+		cell.Swatch = Place(Box(gameObject.transform, "Swatch", cell.SwatchColour), PictureX, PictureY, PictureWidth, PictureHeight).GetComponent<Image>();
 		cell.Swatch.raycastTarget = false;
-		cell.SwatchText = MakeText(gameObject.transform, "Kind", 12f, 8f, 122f, 120f, 15, TextAnchor.MiddleCenter);
+		cell.SwatchText = MakeText(gameObject.transform, "Kind", PictureX + 4f, PictureY, PictureWidth - 8f, PictureHeight, 15, TextAnchor.MiddleCenter);
 		cell.SwatchText.text = CardCatalog.KindLabel(entry.Kind);
 		cell.SwatchText.color = new Color(1f, 1f, 1f, 0.8f);
 		GameObject picture = new GameObject("Picture", typeof(RectTransform), typeof(RawImage));
 		picture.transform.SetParent(gameObject.transform, worldPositionStays: false);
-		Place(picture, 8f, 8f, 130f, 120f);
+		Place(picture, PictureX, PictureY, PictureWidth, PictureHeight);
 		cell.Picture = picture.GetComponent<RawImage>();
 		cell.Picture.raycastTarget = false;
 		cell.Picture.color = new Color(1f, 1f, 1f, 0f);
 		cell.PictureRect = picture.GetComponent<RectTransform>();
-		cell.RunRibbon = Place(Box(gameObject.transform, "Run", RunBlue), 8f, 108f, 130f, 20f);
+		// Below the picture, so it never hides part of a card face.
+		cell.RunRibbon = Place(Box(gameObject.transform, "Run", RunBlue), PictureX, PictureY + PictureHeight + 2f, PictureWidth, 18f);
 		cell.RunRibbon.GetComponent<Image>().raycastTarget = false;
-		Text ribbonText = MakeText(cell.RunRibbon.transform, "Label", 0f, 0f, 130f, 20f, 13, TextAnchor.MiddleCenter);
+		Text ribbonText = MakeText(cell.RunRibbon.transform, "Label", 0f, 0f, PictureWidth, 18f, 12, TextAnchor.MiddleCenter);
 		ribbonText.text = CMText.Get("badge.run");
-		cell.StateBg = Place(Box(gameObject.transform, "State", Green), 4f, 4f, 26f, 26f).GetComponent<Image>();
+		cell.StateBg = Place(Box(gameObject.transform, "State", Green), 3f, 3f, 22f, 22f).GetComponent<Image>();
 		cell.StateBg.raycastTarget = false;
-		cell.StateText = MakeText(cell.StateBg.transform, "Label", 0f, 0f, 26f, 26f, 18, TextAnchor.MiddleCenter);
+		cell.StateText = MakeText(cell.StateBg.transform, "Label", 0f, 0f, 22f, 22f, 16, TextAnchor.MiddleCenter);
 		Text starText;
-		Button star = MakeButton(gameObject.transform, "Favourite", 114f, 4f, 28f, 28f, new Color(0f, 0f, 0f, 0.45f), out starText, 18);
+		Button star = MakeButton(gameObject.transform, "Favourite", 120f, 3f, 23f, 23f, new Color(0f, 0f, 0f, 0.45f), out starText, 16);
 		cell.Star = starText;
 		star.onClick.AddListener(delegate
 		{
 			ToggleFavourite(cell);
 		});
-		cell.Name = MakeText(gameObject.transform, "Name", 4f, 130f, 138f, 42f, 15, TextAnchor.MiddleCenter);
+		cell.Name = MakeText(gameObject.transform, "Name", 4f, 166f, 138f, 38f, 15, TextAnchor.MiddleCenter);
 		cell.Name.text = entry.Name;
 		cell.Name.resizeTextForBestFit = true;
 		cell.Name.resizeTextMinSize = 10;
 		cell.Name.resizeTextMaxSize = 15;
 		Text autoText;
-		Button auto = MakeButton(gameObject.transform, "AutoAdd", 6f, 176f, 64f, 22f, ButtonGrey, out autoText, 13);
+		Button auto = MakeButton(gameObject.transform, "AutoAdd", 6f, 208f, 64f, 22f, ButtonGrey, out autoText, 13);
 		cell.AutoBg = auto.GetComponent<Image>();
 		cell.AutoText = autoText;
-		autoText.text = "+ " + CMText.Get("btn.autoadd");
+		autoText.text = _autoOffLabel;
+		autoText.resizeTextForBestFit = true;
+		autoText.resizeTextMinSize = 9;
+		autoText.resizeTextMaxSize = 13;
 		auto.onClick.AddListener(delegate
 		{
 			ToggleAutoAdd(cell);
 		});
 		Text runText;
-		cell.RunButton = MakeButton(gameObject.transform, "RunChange", 76f, 176f, 64f, 22f, RunBlue, out runText, 13);
+		cell.RunButton = MakeButton(gameObject.transform, "RunChange", 76f, 208f, 64f, 22f, RunBlue, out runText, 13);
 		cell.RunBg = cell.RunButton.GetComponent<Image>();
 		cell.RunText = runText;
 		cell.RunButton.onClick.AddListener(delegate
 		{
 			ChangeRun(cell);
 		});
+		AddPartTooltip(auto.gameObject, cell, HoverAuto);
+		AddPartTooltip(cell.RunButton.gameObject, cell, HoverRun);
 		button.onClick.AddListener(delegate
 		{
 			ToggleEnabled(cell);
@@ -890,9 +1038,17 @@ public class CardsModal : MonoBehaviour
 			UpdateCell(cell, inKitchen, isHost);
 		}
 		UpdateSidebar();
-		if (_hovered != null && _tooltip != null && _tooltip.activeSelf)
+		RefreshMode();
+		if (_tooltip != null && _tooltip.activeSelf)
 		{
-			ShowTooltip(_hovered);
+			if (_hovered != null)
+			{
+				ShowTooltip(_hovered, _hoverPart);
+			}
+			else if (_hoverMode >= 0)
+			{
+				ShowModeTooltip(_hoverMode);
+			}
 		}
 	}
 
@@ -929,7 +1085,10 @@ public class CardsModal : MonoBehaviour
 			cell.AutoBg.color = ButtonGrey;
 			break;
 		}
-		cell.AutoText.color = (UnlockHelpers.GetAutoAddState(unlock) ? Color.white : new Color(1f, 1f, 1f, 0.6f));
+		bool autoOn = UnlockHelpers.GetAutoAddState(unlock);
+		// The label itself says whether auto-add is on; the colour says whether it can work.
+		cell.AutoText.text = (autoOn ? _autoOnLabel : _autoOffLabel);
+		cell.AutoText.color = (autoOn ? Color.white : new Color(1f, 1f, 1f, 0.6f));
 		cell.RunButton.gameObject.SetActive(inKitchen);
 		if (inKitchen)
 		{
@@ -1233,17 +1392,29 @@ public class CardsModal : MonoBehaviour
 
 	private void RefreshMode()
 	{
+		if (_info == null)
+		{
+			return;
+		}
 		int mode = Main.PrefManager?.Get<int>("Mode") ?? 0;
+		bool isHost = NetworkHelper.IsHost();
+		string warning = TurboModeResolver.Warning;
+		if (mode == _shownMode && isHost == _shownHost && (object)warning == _shownWarning)
+		{
+			return;
+		}
+		_shownMode = mode;
+		_shownHost = isHost;
+		_shownWarning = warning;
 		for (int i = 0; i < 3; i++)
 		{
 			_modeBackgrounds[i].color = ((i == mode) ? Lime : ButtonGrey);
 		}
 		string text = CMText.Get("mode") + ": " + CMText.Get(ModeKey(mode)) + " — " + CMText.Get(ModeKey(mode) + ".help");
-		if (!NetworkHelper.IsHost())
+		if (!isHost)
 		{
 			text = text + "  " + CMText.Get("status.client");
 		}
-		string warning = TurboModeResolver.Warning;
 		if (!string.IsNullOrEmpty(warning))
 		{
 			text = text + "  " + warning;
@@ -1258,6 +1429,7 @@ public class CardsModal : MonoBehaviour
 		_notice = message ?? "";
 		_noticeFailure = failure;
 		_noticeUntil = Time.unscaledTime + 4f;
+		_statusVisible = -1;
 	}
 
 	private void UpdateStatus()
@@ -1266,13 +1438,24 @@ public class CardsModal : MonoBehaviour
 		{
 			return;
 		}
+		bool noticeShown = Time.unscaledTime < _noticeUntil && _notice.Length > 0;
+		if (_cells.Count == _statusTotal && _visibleCount == _statusVisible && (object)_query == _statusQuery && (object)_notice == _statusNotice && noticeShown == _statusNoticeShown)
+		{
+			// Nothing changed: do not build (and allocate) the same text again every frame.
+			return;
+		}
+		_statusTotal = _cells.Count;
+		_statusVisible = _visibleCount;
+		_statusQuery = _query;
+		_statusNotice = _notice;
+		_statusNoticeShown = noticeShown;
 		if (_cells.Count == 0)
 		{
 			_status.text = CMText.Get("status.loading");
 			return;
 		}
 		string text = ((_query.Length > 0) ? CMText.Get("status.search", _visibleCount, CMText.Escape(_query)) : CMText.Get("status.count", _visibleCount, _cells.Count));
-		if (Time.unscaledTime < _noticeUntil && _notice.Length > 0)
+		if (noticeShown)
 		{
 			text = (_noticeFailure ? "<color=#ff8080>" : "<color=#a0ffb0>") + CMText.Escape(_notice) + "</color>     " + text;
 		}
@@ -1285,29 +1468,115 @@ public class CardsModal : MonoBehaviour
 
 	private void ShowTooltip(Cell cell)
 	{
+		ShowTooltip(cell, HoverCard);
+	}
+
+	/// <summary>Shows the card details, or (for the Auto / Run buttons) what that button does for this card.</summary>
+	private void ShowTooltip(Cell cell, int part)
+	{
 		if (_tooltip == null || cell == null || cell.Root == null || !cell.Root.activeInHierarchy)
 		{
 			return;
 		}
+		string text = ((part == HoverCard) ? BuildTooltip(cell.Entry) : BuildPartTooltip(cell, part));
+		PlaceTooltip(text, cell.Root.GetComponent<RectTransform>());
 		_hovered = cell;
-		_tooltipText.text = BuildTooltip(cell.Entry);
+		_hoverPart = part;
+		_hoverMode = -1;
+	}
+
+	private void ShowModeTooltip(int mode)
+	{
+		if (_tooltip == null || mode < 0 || mode >= _modeButtons.Length || _modeButtons[mode] == null)
+		{
+			return;
+		}
+		string text = "<size=16><b>" + CMText.Get(ModeKey(mode)) + "</b></size>\n" + CMText.Get(ModeKey(mode) + ".help") + "\n\n<color=#b0c4ff>" + CMText.Get("tip.mode") + "</color>";
+		PlaceTooltip(text, _modeButtons[mode].GetComponent<RectTransform>());
+		_hovered = null;
+		_hoverPart = HoverCard;
+		_hoverMode = mode;
+	}
+
+	private void AddPartTooltip(GameObject button, Cell cell, int part)
+	{
+		CellPointer pointer = button.AddComponent<CellPointer>();
+		pointer.Enter = delegate
+		{
+			ShowTooltip(cell, part);
+		};
+		pointer.Exit = delegate
+		{
+			// Back on the card itself (when the pointer leaves the card too, its own exit hides the tooltip).
+			if (_hovered == cell)
+			{
+				ShowTooltip(cell, HoverCard);
+			}
+		};
+	}
+
+	private string BuildPartTooltip(Cell cell, int part)
+	{
+		Unlock unlock = cell.Entry.Unlock;
+		StringBuilder builder = new StringBuilder();
+		builder.Append("<size=16><b>").Append(CMText.Escape(cell.Entry.Name)).Append("</b></size>\n");
+		if (part == HoverAuto)
+		{
+			bool on = UnlockHelpers.GetAutoAddState(unlock);
+			builder.Append(CMText.Get("tip.autoadd.button")).Append('\n');
+			builder.Append(CMText.Get("autoadd")).Append(": ").Append(on ? "<color=#80ff90>" : "<color=#c0c0c0>")
+				.Append(CMText.Get(on ? "on" : "off"))
+				.Append("</color>");
+			if (on)
+			{
+				builder.Append(" · ").Append(CMText.Escape(UnlockHelpers.GetAutoAddStatus(unlock)));
+			}
+			builder.Append("\n<size=12><color=#9090a0>").Append(CMText.Get("tip.autoadd.colours")).Append("</color></size>");
+		}
+		else
+		{
+			builder.Append(CMText.Get(_active.Contains(cell.Entry.Id) ? "tip.run.remove" : "tip.run.add"));
+			if (!NetworkHelper.IsHost())
+			{
+				builder.Append("\n<color=#ff8080>").Append(CMText.Get("host.only")).Append("</color>");
+			}
+		}
+		return builder.ToString();
+	}
+
+	/// <summary>Sizes the tooltip to its text and puts it next to <paramref name="anchor" />, inside the window.</summary>
+	private void PlaceTooltip(string text, RectTransform anchor)
+	{
+		_tooltipText.text = text;
 		float height = Mathf.Max(40f, _tooltipText.preferredHeight + 18f);
 		_tooltipText.rectTransform.sizeDelta = new Vector2(TooltipWidth - 22f, height - 16f);
 		_tooltipRect.sizeDelta = new Vector2(TooltipWidth, height);
 		_tooltipEdge.sizeDelta = new Vector2(3f, height);
 		Vector3[] corners = new Vector3[4];
-		cell.Root.GetComponent<RectTransform>().GetWorldCorners(corners);
+		anchor.GetWorldCorners(corners);
 		Vector2 min = _window.InverseTransformPoint(corners[0]);
 		Vector2 max = _window.InverseTransformPoint(corners[2]);
 		float left = min.x + Width / 2f;
 		float right = max.x + Width / 2f;
 		float top = Height / 2f - max.y;
-		float x = right + 8f;
-		if (x + TooltipWidth > Width - 8f)
+		float bottom = Height / 2f - min.y;
+		float x;
+		float y;
+		if (top < ContentY)
 		{
-			x = left - 8f - TooltipWidth;
+			// Header controls: below the control.
+			x = Mathf.Clamp(left, 8f, Width - 8f - TooltipWidth);
+			y = Mathf.Min(bottom + 6f, Height - 8f - height);
 		}
-		float y = Mathf.Clamp(top, ContentY, Mathf.Max(ContentY, Height - 8f - height));
+		else
+		{
+			x = right + 8f;
+			if (x + TooltipWidth > Width - 8f)
+			{
+				x = left - 8f - TooltipWidth;
+			}
+			y = Mathf.Clamp(top, ContentY, Mathf.Max(ContentY, Height - 8f - height));
+		}
 		_tooltipRect.anchoredPosition = new Vector2(x, 0f - y);
 		_tooltip.transform.SetAsLastSibling();
 		_tooltip.SetActive(value: true);
@@ -1316,6 +1585,8 @@ public class CardsModal : MonoBehaviour
 	private void HideTooltip()
 	{
 		_hovered = null;
+		_hoverPart = HoverCard;
+		_hoverMode = -1;
 		if (_tooltip != null)
 		{
 			_tooltip.SetActive(value: false);
@@ -1430,8 +1701,8 @@ public class CardsModal : MonoBehaviour
 	{
 		cell.Picture.texture = texture;
 		cell.IsCardFace = isCardFace;
-		float maxWidth = 130f;
-		float maxHeight = 120f;
+		float maxWidth = PictureWidth;
+		float maxHeight = PictureHeight;
 		float aspect = (float)texture.width / Mathf.Max(1f, texture.height);
 		float width = maxWidth;
 		float height = width / aspect;
@@ -1440,7 +1711,7 @@ public class CardsModal : MonoBehaviour
 			height = maxHeight;
 			width = height * aspect;
 		}
-		cell.PictureRect.anchoredPosition = new Vector2(8f + (maxWidth - width) / 2f, 0f - (8f + (maxHeight - height) / 2f));
+		cell.PictureRect.anchoredPosition = new Vector2(PictureX + (maxWidth - width) / 2f, 0f - (PictureY + (maxHeight - height) / 2f));
 		cell.PictureRect.sizeDelta = new Vector2(width, height);
 		bool enabled = UnlockHelpers.GetEnabledState(cell.Entry.Unlock);
 		cell.Picture.color = new Color(1f, 1f, 1f, enabled ? 1f : 0.4f);
@@ -1547,6 +1818,60 @@ public class CardsModal : MonoBehaviour
 		return TooltipVisible;
 	}
 
+	internal bool TestHoverPart(int id, bool autoButton)
+	{
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return false;
+		}
+		Canvas.ForceUpdateCanvases();
+		ShowTooltip(cell, autoButton ? HoverAuto : HoverRun);
+		return TooltipVisible;
+	}
+
+	internal bool TestHoverMode(int mode)
+	{
+		Canvas.ForceUpdateCanvases();
+		ShowModeTooltip(mode);
+		return TooltipVisible;
+	}
+
+	internal bool TestToggleAutoAdd(int id)
+	{
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return false;
+		}
+		ToggleAutoAdd(cell);
+		return true;
+	}
+
+	internal string AutoLabel(int id)
+	{
+		return _cellById.TryGetValue(id, out var cell) ? cell.AutoText.text : null;
+	}
+
+	/// <summary>Index of the highlighted mode button, or -1.</summary>
+	internal int HighlightedMode()
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			if (_modeBackgrounds[i] != null && _modeBackgrounds[i].color == Lime)
+			{
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	internal string InfoText => (_info != null) ? _info.text : "";
+
+	internal float WindowScale => (_window != null) ? _window.localScale.x : 0f;
+
+	internal Vector2 CanvasSize => (_root != null) ? ((RectTransform)_root.transform).rect.size : Vector2.zero;
+
+	internal static Vector2 WindowSize => new Vector2(Width, Height);
+
 	internal void TestHideTooltip()
 	{
 		HideTooltip();
@@ -1616,6 +1941,7 @@ public class CardsModal : MonoBehaviour
 		yield return null;
 		try
 		{
+			FitWindow();
 			Canvas.ForceUpdateCanvases();
 			if (hovered != null)
 			{

@@ -125,6 +125,7 @@ internal static class CMText
 		["tip.autoadd.button"] = new Translation("Auto-add at the start of the next restaurant", "下次开局时自动添加"),
 		["tip.run.add"] = new Translation("Add this card to the current restaurant", "将此卡片加入当前餐厅"),
 		["tip.run.remove"] = new Translation("Remove this card from the current restaurant", "将此卡片移出当前餐厅"),
+		["tip.autoadd.colours"] = new Translation("Button colour: green = ready · yellow = a required card is missing · red = blocked", "按钮颜色：绿 = 就绪 · 黄 = 缺少前置卡 · 红 = 有冲突"),
 		["tip.mode"] = new Translation("Choose how card choices use your enabled / disabled cards", "选择抽卡时如何使用已启用 / 已禁用的卡片"),
 		["save.failed"] = new Translation("Settings could not be saved. The change was cancelled.", "设置保存失败，已取消此次修改。"),
 		["save.failed.restore"] = new Translation("Settings could not be saved or fully restored. Check that the preferences file is writable.", "无法保存或完整恢复设置，请检查配置文件是否可写。"),

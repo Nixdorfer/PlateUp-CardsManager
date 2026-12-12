@@ -15,6 +15,11 @@ internal static class Program
 		}
 	}
 
+	private static bool Near(float a, float b)
+	{
+		return Math.Abs(a - b) < 0.5f;
+	}
+
 	private static int Main()
 	{
 		Check(CardRules.Classify(CardRules.DishBase, 0, false, false) == CardKind.Main, "base dish is a main");
@@ -61,6 +66,20 @@ internal static class Program
 		Check(CardRules.StripRichText("a < b") == "a < b", "lone < kept");
 		Check(CardRules.StripRichText(null) == "", "strip null");
 		Check(CardRules.Tokenize(" a  b ").Length == 2, "tokenize");
+
+		// Window fit: 1200 x 680 window on a 1280 x 720 reference canvas, match 0.5, 8 units margin.
+		CardRules.CanvasSize(1920f, 1080f, 1280f, 720f, 0.5f, out float w169, out float h169);
+		Check(Near(w169, 1280f) && Near(h169, 720f), "16:9 canvas is the reference size");
+		Check(Near(CardRules.FitScale(w169, h169, 1200f, 680f, 8f), 1f), "16:9 needs no scaling");
+		CardRules.CanvasSize(2560f, 1080f, 1280f, 720f, 0.5f, out float wUw, out float hUw);
+		Check(hUw < 680f && CardRules.FitScale(wUw, hUw, 1200f, 680f, 8f) * 680f <= hUw - 16f + 0.01f, "21:9 2560x1080 fits vertically (canvas h " + hUw.ToString("0") + ")");
+		CardRules.CanvasSize(3440f, 1440f, 1280f, 720f, 0.5f, out float wUw2, out float hUw2);
+		Check(CardRules.FitScale(wUw2, hUw2, 1200f, 680f, 8f) * 680f <= hUw2 - 16f + 0.01f, "21:9 3440x1440 fits vertically (canvas h " + hUw2.ToString("0") + ")");
+		CardRules.CanvasSize(1024f, 768f, 1280f, 720f, 0.5f, out float w43, out float h43);
+		float s43 = CardRules.FitScale(w43, h43, 1200f, 680f, 8f);
+		Check(w43 < 1200f && s43 * 1200f <= w43 - 16f + 0.01f, "4:3 1024x768 fits horizontally (canvas w " + w43.ToString("0") + ")");
+		Check(Near(CardRules.FitScale(4000f, 4000f, 1200f, 680f, 8f), 1f), "never scaled up");
+		Check(Near(CardRules.FitScale(0f, 0f, 1200f, 680f, 8f), 1f), "unknown canvas size keeps scale 1");
 
 		Console.WriteLine(_failed == 0 ? "ALL PASSED" : (_failed + " FAILED"));
 		return _failed == 0 ? 0 : 1;

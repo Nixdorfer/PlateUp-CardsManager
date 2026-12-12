@@ -104,7 +104,8 @@ internal class Main : BaseMod
 	protected override void OnPostActivate(Mod mod)
 	{
 		LogWarning("com.icedmilo.cardmanagerfix v2.0.0-unofficial build in use!");
-		CardsModal.EnsureCreated();
+		// Created lazily (and recreated if needed) once the game is ticking, so F7 works from the start.
+		CardsModal.HookSelfHeal();
 		SelfTest.StartIfRequested();
 		AddGameDataObject<VariableParameterUnlockCard>();
 		AddGameDataObject<CardsManagerModularUnlockPack>();

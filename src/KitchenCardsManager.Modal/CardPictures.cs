@@ -10,8 +10,11 @@ namespace KitchenCardsManager;
 
 /// <summary>
 /// Pictures for the cards window. Dishes use the game's dish icon snapshot (the same picture the game's
-/// own dish grids use). Other cards are rendered as the game's 3D card face (title, icon and description
-/// in the game language) with the snapshot camera, one card at a time, and cached per card and language.
+/// own dish grids use); dishes without an icon prefab use a snapshot of the dish's first menu item.
+/// Other cards are rendered as the game's 3D card face (title, icon and description) with the snapshot
+/// camera, one card at a time, and cached per card. The card face text comes from the card data, which
+/// the game localises when it loads; it does not change when the language is switched mid-game, so the
+/// pictures are not cached per language.
 /// </summary>
 internal static class CardPictures
 {
@@ -32,19 +35,43 @@ internal static class CardPictures
 
 	private static int _elementFrame;
 
-	private static Locale _elementLocale;
-
 	private static bool _elementUnavailable;
 
 	private static int _elementAttempts;
 
 	internal static int RenderedCount { get; private set; }
 
+	/// <summary>Dishes whose picture came from their menu item because they have no icon prefab.</summary>
+	internal static int MenuItemFallbackCount { get; private set; }
+
 	internal static string LastError { get; private set; } = "";
 
 	private static long Key(int id, bool face)
 	{
-		return ((long)id << 8) | (face ? ((long)((int)Localisation.CurrentLocale & 0x7F)) : 0xFF);
+		return ((long)id << 1) | (face ? 1L : 0L);
+	}
+
+	/// <summary>The prefab to snapshot for a dish: its icon, else the item served for its first menu entry.</summary>
+	private static GameObject DishPicturePrefab(Dish dish, out bool fallback)
+	{
+		fallback = false;
+		if (dish.IconPrefab != null)
+		{
+			return dish.IconPrefab;
+		}
+		if (dish.UnlocksMenuItems == null)
+		{
+			return null;
+		}
+		foreach (Dish.MenuItem menuItem in dish.UnlocksMenuItems)
+		{
+			if (menuItem.Item != null && menuItem.Item.Prefab != null)
+			{
+				fallback = true;
+				return menuItem.Item.Prefab;
+			}
+		}
+		return null;
 	}
 
 	internal static Result TryGet(Unlock unlock, out Texture2D texture, out bool isCardFace)
@@ -55,7 +82,20 @@ internal static class CardPictures
 		{
 			return Result.Failed;
 		}
-		if (unlock is Dish dish && dish.IconPrefab != null)
+		GameObject dishPrefab = null;
+		bool fallback = false;
+		if (unlock is Dish dish)
+		{
+			try
+			{
+				dishPrefab = DishPicturePrefab(dish, out fallback);
+			}
+			catch (Exception ex0)
+			{
+				LastError = ex0.Message;
+			}
+		}
+		if (dishPrefab != null)
 		{
 			long key = Key(unlock.ID, face: false);
 			if (Cache.TryGetValue(key, out texture) && texture != null)
@@ -64,7 +104,7 @@ internal static class CardPictures
 			}
 			try
 			{
-				texture = PrefabSnapshot.GetSnapshot(dish.IconPrefab);
+				texture = PrefabSnapshot.GetSnapshot(dishPrefab);
 			}
 			catch (Exception ex)
 			{
@@ -75,6 +115,10 @@ internal static class CardPictures
 			{
 				Cache[key] = texture;
 				RenderedCount++;
+				if (fallback)
+				{
+					MenuItemFallbackCount++;
+				}
 				return Result.Ready;
 			}
 		}
@@ -120,14 +164,9 @@ internal static class CardPictures
 
 	private static bool EnsureElement()
 	{
-		if (_element != null && _elementLocale == Localisation.CurrentLocale)
-		{
-			return true;
-		}
 		if (_element != null)
 		{
-			UnityEngine.Object.Destroy(_element.gameObject);
-			_element = null;
+			return true;
 		}
 		if (_elementUnavailable)
 		{
@@ -160,7 +199,6 @@ internal static class CardPictures
 		_element.transform.localScale = Vector3.one;
 		_element.gameObject.SetActive(value: true);
 		_elementFrame = Time.frameCount;
-		_elementLocale = Localisation.CurrentLocale;
 		return true;
 	}
 
@@ -176,26 +214,14 @@ internal static class CardPictures
 			text.ForceMeshUpdate();
 		}
 		Orient(transform);
-		Bounds bounds;
-		if (_element.Card != null)
+		if (!FaceBounds(out Bounds bounds))
 		{
-			bounds = _element.Card.bounds;
+			LastError = "card has no visible renderers";
+			return null;
 		}
-		else
-		{
-			Renderer[] renderers = _element.GetComponentsInChildren<Renderer>();
-			if (renderers.Length == 0)
-			{
-				return null;
-			}
-			bounds = renderers[0].bounds;
-			for (int j = 1; j < renderers.Length; j++)
-			{
-				bounds.Encapsulate(renderers[j].bounds);
-			}
-		}
-		float width = bounds.size.x;
-		float height = bounds.size.z;
+		// A little room around the card so its edges (and the stat rows at the bottom) are never cut.
+		float width = bounds.size.x * 1.06f;
+		float height = bounds.size.z * 1.06f;
 		if (width < 0.001f || height < 0.001f)
 		{
 			LastError = "card bounds are empty";
@@ -208,12 +234,69 @@ internal static class CardPictures
 		Shader.SetGlobalFloat(NightFade, 0f);
 		try
 		{
-			return Snapshot.RenderToTexture(pixelWidth, pixelHeight, _element.gameObject, width * 0.5f * 1.03f, height * 0.5f * 1.03f, -10f, 10f, offset).Snapshot;
+			return Snapshot.RenderToTexture(pixelWidth, pixelHeight, _element.gameObject, width * 0.5f, height * 0.5f, -10f, 10f, offset).Snapshot;
 		}
 		finally
 		{
 			Shader.SetGlobalFloat(NightFade, fade);
 		}
+	}
+
+	/// <summary>
+	/// Bounds of everything drawn for the card: the card body plus its texts, icons and stat rows (the
+	/// body renderer alone is smaller than what is printed on it). Renderers far away from the card body
+	/// (effects, stray children) are ignored so they cannot shrink the picture.
+	/// </summary>
+	private static bool FaceBounds(out Bounds bounds)
+	{
+		bounds = default(Bounds);
+		bool any = false;
+		Bounds body = default(Bounds);
+		bool hasBody = _element.Card != null && _element.Card.enabled;
+		if (hasBody)
+		{
+			body = _element.Card.bounds;
+			bounds = body;
+			any = true;
+		}
+		Bounds limit = body;
+		if (hasBody)
+		{
+			limit.Expand(new Vector3(body.size.x, 2f, body.size.z));
+		}
+		foreach (Renderer renderer in _element.GetComponentsInChildren<Renderer>(includeInactive: false))
+		{
+			if (renderer == null || !renderer.enabled || renderer is ParticleSystemRenderer || renderer is TrailRenderer || renderer is LineRenderer)
+			{
+				continue;
+			}
+			Bounds b = renderer.bounds;
+			if (b.size.sqrMagnitude < 1E-08f)
+			{
+				continue;
+			}
+			if (hasBody && !limit.Intersects(b))
+			{
+				continue;
+			}
+			if (any)
+			{
+				bounds.Encapsulate(b);
+			}
+			else
+			{
+				bounds = b;
+				any = true;
+			}
+		}
+		if (hasBody)
+		{
+			// Keep the result within the sanity limit (a big child must not blow the picture up).
+			Vector3 lo = Vector3.Max(bounds.min, limit.min);
+			Vector3 hi = Vector3.Min(bounds.max, limit.max);
+			bounds.SetMinMax(lo, hi);
+		}
+		return any && bounds.size.x > 0.001f && bounds.size.z > 0.001f;
 	}
 
 	/// <summary>

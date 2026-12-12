@@ -231,4 +231,37 @@ internal static class CardRules
 		}
 		return builder.ToString().Replace("\r\n", "\n").Trim();
 	}
+
+	/// <summary>
+	/// Size in canvas units of a CanvasScaler in ScaleWithScreenSize mode (Unity's formula: the scale
+	/// factor is interpolated in log2 space between the width and height ratios by <paramref name="match" />).
+	/// </summary>
+	internal static void CanvasSize(float screenWidth, float screenHeight, float referenceWidth, float referenceHeight, float match, out float width, out float height)
+	{
+		if (screenWidth <= 0f || screenHeight <= 0f || referenceWidth <= 0f || referenceHeight <= 0f)
+		{
+			width = referenceWidth;
+			height = referenceHeight;
+			return;
+		}
+		double logWidth = Math.Log(screenWidth / referenceWidth, 2.0);
+		double logHeight = Math.Log(screenHeight / referenceHeight, 2.0);
+		double scale = Math.Pow(2.0, logWidth + (logHeight - logWidth) * match);
+		width = (float)(screenWidth / scale);
+		height = (float)(screenHeight / scale);
+	}
+
+	/// <summary>
+	/// Uniform scale (at most 1) that fits a window of <paramref name="width" /> x <paramref name="height" />
+	/// into the available area, keeping <paramref name="margin" /> units free around it.
+	/// </summary>
+	internal static float FitScale(float availableWidth, float availableHeight, float width, float height, float margin)
+	{
+		if (width <= 0f || height <= 0f || availableWidth <= 0f || availableHeight <= 0f)
+		{
+			return 1f;
+		}
+		float scale = Math.Min((availableWidth - margin * 2f) / width, (availableHeight - margin * 2f) / height);
+		return Math.Max(0.2f, Math.Min(1f, scale));
+	}
 }

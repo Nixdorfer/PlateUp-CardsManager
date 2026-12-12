@@ -264,6 +264,7 @@ internal sealed class SelfTest : MonoBehaviour
 	private IEnumerator Body()
 	{
 		PureChecks();
+		yield return SelfHealChecks();
 		Localisation.CurrentLocale = Locale.English;
 		CardsModal.Open(CardsModal.CategoryAll);
 		yield return Frames(3);
@@ -273,6 +274,13 @@ internal sealed class SelfTest : MonoBehaviour
 		{
 			yield break;
 		}
+		Run("window.fit", delegate
+		{
+			Vector2 canvas = modal.CanvasSize;
+			Vector2 window = CardsModal.WindowSize * modal.WindowScale;
+			Assert(modal.WindowScale > 0f && window.x <= canvas.x + 0.5f && window.y <= canvas.y + 0.5f, "window " + window + " does not fit canvas " + canvas);
+			return "screen " + Screen.width + "x" + Screen.height + ", canvas " + canvas.x.ToString("0") + "x" + canvas.y.ToString("0") + ", scale " + modal.WindowScale.ToString("0.000");
+		});
 		List<Unlock> display = UnlockHelpers.GetDisplayUnlocksEnumerable().ToList();
 		Check("catalog.count", modal.CellCount == display.Count, "window=" + modal.CellCount + ", catalog=" + display.Count);
 		CategoryChecks(modal);
@@ -280,7 +288,9 @@ internal sealed class SelfTest : MonoBehaviour
 		yield return ToggleChecks(modal);
 		FavouriteChecks(modal);
 		HoverChecks(modal);
+		ButtonChecks(modal);
 		ModeChecks(modal);
+		yield return ExternalModeCheck(modal);
 		RunChecks(modal);
 		yield return PictureChecks(modal);
 		yield return Screenshots(modal);
@@ -540,6 +550,92 @@ internal sealed class SelfTest : MonoBehaviour
 		});
 	}
 
+	/// <summary>
+	/// F7 is read in the window object's Update. That object is created lazily by a render callback and
+	/// recreated when it disappears, so F7 works before the window was ever opened from a menu.
+	/// </summary>
+	private IEnumerator SelfHealChecks()
+	{
+		float end = Time.realtimeSinceStartup + 5f;
+		while (Time.realtimeSinceStartup < end && (CardsModal.Instance == null || Time.frameCount - CardsModal.LastUpdateFrame > 2))
+		{
+			yield return null;
+		}
+		Check("f7.listener", CardsModal.Instance != null && Time.frameCount - CardsModal.LastUpdateFrame <= 2, "window object exists and updates before any menu opened it (heals so far: " + CardsModal.HealCount + ")");
+		if (CardsModal.IsOpen || CardsModal.Instance == null)
+		{
+			yield break;
+		}
+		int heals = CardsModal.HealCount;
+		UnityEngine.Object.Destroy(CardsModal.Instance.gameObject);
+		yield return null;
+		end = Time.realtimeSinceStartup + 5f;
+		while (Time.realtimeSinceStartup < end && (CardsModal.Instance == null || Time.frameCount - CardsModal.LastUpdateFrame > 2))
+		{
+			yield return null;
+		}
+		Check("f7.selfheal", CardsModal.Instance != null && CardsModal.HealCount > heals && Time.frameCount - CardsModal.LastUpdateFrame <= 2, "destroyed window object was recreated (heals " + heals + " -> " + CardsModal.HealCount + ")");
+	}
+
+	private void ButtonChecks(CardsModal modal)
+	{
+		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u.IsUnlockable && !UnlockHelpers.GetAutoAddState(u));
+		if (card == null)
+		{
+			Skip("autoadd.label", "no card with auto-add off");
+			return;
+		}
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		string key = card.ID.ToString(CultureInfo.InvariantCulture) + "_AutoAdd";
+		bool toggled = false;
+		Run("autoadd.label", delegate
+		{
+			string off = modal.AutoLabel(card.ID);
+			Assert(off != null && !off.StartsWith("√", StringComparison.Ordinal), "label while off: " + off);
+			Assert(modal.TestToggleAutoAdd(card.ID), "cell not found");
+			toggled = true;
+			string on = modal.AutoLabel(card.ID);
+			Assert(Main.PrefManager.Get<bool>(key), "preference \"" + key + "\" not set");
+			Assert(on != null && on.StartsWith("√", StringComparison.Ordinal), "label while on: " + on);
+			return "'" + off + "' -> '" + on + "'";
+		});
+		if (toggled)
+		{
+			modal.TestToggleAutoAdd(card.ID);
+		}
+		Check("autoadd.restored", !UnlockHelpers.GetAutoAddState(card) && !Main.PrefManager.Get<bool>(key) && modal.AutoLabel(card.ID) != null && !modal.AutoLabel(card.ID).StartsWith("√", StringComparison.Ordinal));
+		Run("hover.buttons", delegate
+		{
+			Assert(modal.TestHoverPart(card.ID, autoButton: true) && modal.TooltipText.Contains(CMText.Get("tip.autoadd.button")), "auto-add button tooltip: " + modal.TooltipText);
+			Assert(modal.TestHoverPart(card.ID, autoButton: false) && (modal.TooltipText.Contains(CMText.Get("tip.run.add")) || modal.TooltipText.Contains(CMText.Get("tip.run.remove"))), "run button tooltip: " + modal.TooltipText);
+			Assert(modal.TestHoverMode(2) && modal.TooltipText.Contains(CMText.Get("tip.mode")) && modal.TooltipText.Contains(CMText.Get("mode.whitelist.help")), "mode button tooltip: " + modal.TooltipText);
+			modal.TestHideTooltip();
+			return "auto-add, run and mode buttons explain themselves";
+		});
+	}
+
+	/// <summary>The mode can be reset by the game (new run / entering HQ) while the window is open.</summary>
+	private IEnumerator ExternalModeCheck(CardsModal modal)
+	{
+		int original = Main.PrefManager.Get<int>("Mode");
+		int other = (original + 2) % 3;
+		Main.PrefManager.Set("Mode", other);
+		Main.NotifyPreferencesChanged();
+		yield return Frames(3);
+		int shown = modal.HighlightedMode();
+		bool infoOk = modal.InfoText.Contains(CMText.Get(other switch
+		{
+			2 => "mode.whitelist",
+			1 => "mode.blacklist",
+			_ => "mode.vanilla",
+		} + ".help"));
+		Main.PrefManager.Set("Mode", original);
+		Main.NotifyPreferencesChanged();
+		yield return Frames(3);
+		Check("mode.external", shown == other && infoOk, "mode set outside the window " + original + " -> " + other + ", button shown " + shown + ", info " + (infoOk ? "updated" : "stale"));
+		Check("mode.external.restored", Main.PrefManager.Get<int>("Mode") == original && modal.HighlightedMode() == original);
+	}
+
 	private void ModeChecks(CardsModal modal)
 	{
 		int original = Main.PrefManager.Get<int>("Mode");
@@ -581,7 +677,10 @@ internal sealed class SelfTest : MonoBehaviour
 			yield return null;
 		}
 		Check("pictures.rendered", modal.RenderedPictureCount > 0, modal.RenderedPictureCount + "/" + modal.CellCount + " pictures (" + modal.CardFacePictureCount + " card faces), queue " + modal.PicturesQueued + (string.IsNullOrEmpty(CardPictures.LastError) ? "" : (", last error: " + CardPictures.LastError)));
+		int noIcon = UnlockHelpers.GetDisplayUnlocksEnumerable().Count((Unlock u) => u is Dish d && d.IconPrefab == null);
+		Check("pictures.dish-fallback", noIcon == 0 || CardPictures.MenuItemFallbackCount > 0, noIcon + " dish(es) without an icon prefab, " + CardPictures.MenuItemFallbackCount + " shown with their menu item instead of the card face");
 		SampleTexture("dish_icon_sample.png", (Unlock u) => u is Dish);
+		SampleTexture("dish_menuitem_sample.png", (Unlock u) => u is Dish d && d.IconPrefab == null);
 		SampleTexture("card_face_sample.png", (Unlock u) => !(u is Dish));
 	}
 
