@@ -766,6 +766,17 @@ internal sealed class SelfTest : MonoBehaviour
 		{
 			yield break;
 		}
+		Check("net.role.host", CardsNet.Role == CardsChannelCodec.RoleLocal && !CardsNet.Connecting && !CardsNet.ClientMode, "role " + CardsNet.Role);
+		// A sync is answered by the state push only, so it must not wait for a reply (no false timeout after 15 s).
+		int pendingBefore = CardsNet.PendingCount;
+		int handledBefore = CardsRequestHandler.Handled;
+		bool syncSent = CardsNet.Send(new CardsRequest
+		{
+			Op = CardsRequest.OpSync
+		}, null);
+		bool syncNotPending = CardsNet.PendingCount == pendingBefore;
+		yield return WaitFor(() => CardsRequestHandler.Handled > handledBefore, 10f);
+		Check("net.loopback.sync", syncSent && syncNotPending && CardsRequestHandler.Handled > handledBefore, "sent=" + syncSent + " pending " + pendingBefore + "->" + CardsNet.PendingCount + " handled=" + (CardsRequestHandler.Handled - handledBefore));
 		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u.IsUnlockable);
 		if (card == null)
 		{
@@ -851,6 +862,8 @@ internal sealed class SelfTest : MonoBehaviour
 			});
 			yield return WaitFor(() => result != null, 10f);
 			Check("net.loopback.run.add.queued", result != null && result.Ok, card.Name + " (" + id + "): " + Describe(result));
+			// The host's own request: its result is shown here (another player's would only be shown to them).
+			Check("net.loopback.run.own-result", result == null || !result.Ok || !CardsRequestHandler.IsRemoteOperation(id), "own request treated as another player's");
 			Check("net.loopback.bilingual", result != null && result.Message.IndexOf('\u0001') >= 0 && Bilingual.Resolve(result.Message, chinese: false) != Bilingual.Resolve(result.Message, chinese: true) && Describe(result).IndexOf('\u0001') < 0, (result == null) ? "no reply" : (Bilingual.Resolve(result.Message, chinese: false) + " / " + Bilingual.Resolve(result.Message, chinese: true)));
 			if (result == null || !result.Ok)
 			{

@@ -15,6 +15,9 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 
 	private bool RedrawQueued;
 
+	/// <summary>Client: why the host refused the last shared setting change (shown at the end of the menu).</summary>
+	private string SettingFailure;
+
 	protected CardsManagerLocalizedMenu(Transform container, ModuleList moduleList)
 		: base(container, moduleList)
 	{
@@ -23,6 +26,7 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 
 	public override void Setup(int player_id)
 	{
+		SettingFailure = null;
 		Redraw();
 	}
 
@@ -50,6 +54,11 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 		int num = ((ModuleList.Selected == null) ? (-1) : ModuleList.Modules.IndexOf(ModuleList.Selected));
 		ModuleList.Clear();
 		BuildMenu();
+		if (!string.IsNullOrEmpty(SettingFailure))
+		{
+			// Appended last so the selected item keeps its index.
+			AddInfo(SettingFailure);
+		}
 		foreach (ModuleInstance module in ModuleList.Modules)
 		{
 			if (!(module.Module is Component component))
@@ -126,6 +135,13 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 			if (index >= 0 && index < values.Length)
 			{
 				// On a client the shared settings are changed on the host (request channel).
+				if (Net.CardsNet.Connecting && Net.SharedPrefs.IsShared(preference))
+				{
+					// Just joined: neither the host's nor this computer's setting is changed yet.
+					SettingFailure = CMText.Get("net.connecting");
+					QueueRedraw();
+					return;
+				}
 				if (Net.CardsNet.ClientMode && Net.SharedPrefs.IsShared(preference))
 				{
 					SendSharedSetting(preference, values[index], redraw);
@@ -155,12 +171,19 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 				Main.LogWarning("Host refused setting " + preference + ": " + Net.CardsNet.Describe(result));
 				OperationLog.SetResult(Net.CardsNet.Describe(result), failure: true);
 			}
+			// The select snaps back to the host's value; the reason is shown in the menu itself.
+			SettingFailure = result.Ok ? null : Net.CardsNet.Describe(result);
 			QueueRedraw();
 		});
 		if (!sent)
 		{
 			OperationLog.SetResult(CMText.Get("net.unavailable"), failure: true);
 			Main.LogWarning("Cards Manager request channel unavailable; setting " + preference + " not changed.");
+			SettingFailure = CMText.Get("net.unavailable");
+		}
+		else
+		{
+			SettingFailure = null;
 		}
 		if (redraw || !sent)
 		{

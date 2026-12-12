@@ -57,6 +57,13 @@ internal static class CardsNet
 
 	private static bool _wasClient;
 
+	private static float _clientSince;
+
+	private static int _lastRole = -1;
+
+	/// <summary>Requests waiting for an answer (self-test).</summary>
+	internal static int PendingCount => Pending.Count;
+
 	/// <summary>Host messages decoded since start (self-test).</summary>
 	internal static int Received;
 
@@ -66,11 +73,17 @@ internal static class CardsNet
 	/// <summary>The host runs this mod version and its channel view exists here.</summary>
 	internal static bool Available => CardsChannelView.Current != null;
 
+	/// <summary>How this player edits the cards (<see cref="CardsChannelCodec.ClientRole" />).</summary>
+	internal static int Role => CardsChannelCodec.ClientRole(IsClient, Available, Mirror.Valid, _wasClient ? (Time.realtimeSinceStartup - _clientSince) : 0f);
+
 	/// <summary>
 	/// Edits go to the host: this machine is a client and the host's Cards Manager answered (or answers now).
 	/// A client whose host lacks the mod keeps the old behaviour (local settings only).
 	/// </summary>
-	internal static bool ClientMode => IsClient && (Available || Mirror.Valid);
+	internal static bool ClientMode => Role == CardsChannelCodec.RoleShared;
+
+	/// <summary>Just joined: the host's state has not arrived yet, so edits are refused instead of going to the local settings.</summary>
+	internal static bool Connecting => Role == CardsChannelCodec.RoleConnecting;
 
 	/// <summary>True when this player may add / remove cards in the current restaurant.</summary>
 	internal static bool CanChangeRun => !IsClient || ClientMode;
@@ -129,7 +142,11 @@ internal static class CardsNet
 		{
 			return false;
 		}
-		Pending[request.RequestId] = (onResult, Time.realtimeSinceStartup, request);
+		if (CardsChannelCodec.ExpectsReply(request.Op))
+		{
+			// A successful sync is answered by the state push only: nothing to wait for.
+			Pending[request.RequestId] = (onResult, Time.realtimeSinceStartup, request);
+		}
 		if (IsClient && Mirror.Valid && request.Op != CardsRequest.OpSync)
 		{
 			Mirror.ApplyOptimistic(request);
@@ -157,6 +174,10 @@ internal static class CardsNet
 	internal static void Tick()
 	{
 		bool client = IsClient;
+		if (client && !_wasClient)
+		{
+			_clientSince = Time.realtimeSinceStartup;
+		}
 		if (_wasClient && !client)
 		{
 			// Left someone else's game: forget their state and the operations still waiting there.
@@ -165,6 +186,13 @@ internal static class CardsNet
 			Main.BumpSettingsRevision();
 		}
 		_wasClient = client;
+		int role = Role;
+		if (role != _lastRole)
+		{
+			// e.g. the grace period for a new client ended: buttons and status follow.
+			_lastRole = role;
+			Main.BumpSettingsRevision();
+		}
 		if (Pending.Count == 0)
 		{
 			return;
@@ -500,6 +528,12 @@ public class CardsRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpdat
 	internal static int Handled;
 
 	public Type HandleType => typeof(CardsRequestChannel);
+
+	/// <summary>Host: the queued add / remove of <paramref name="id" /> was asked for by another player.</summary>
+	internal static bool IsRemoteOperation(int id)
+	{
+		return RunRequesters.TryGetValue(id, out var sender) && sender != CardsNet.LocalSender;
+	}
 
 	public void HandleStateUpdate(ViewIdentifier view_source, IResponseData status)
 	{

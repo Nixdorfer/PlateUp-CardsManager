@@ -433,6 +433,49 @@ internal static class CardsChannelCodec
 
 	internal const int MaxIdLength = 64;
 
+	/// <summary>Host or single player: edits change this computer's settings directly.</summary>
+	internal const int RoleLocal = 0;
+
+	/// <summary>Client: edits go to the host over the channel.</summary>
+	internal const int RoleShared = 1;
+
+	/// <summary>Client whose host does not run this version: edits stay on this computer (original behaviour).</summary>
+	internal const int RoleLocalOnly = 2;
+
+	/// <summary>Client that just joined and has not heard from the host yet: edits wait (neither local nor sent).</summary>
+	internal const int RoleConnecting = 3;
+
+	/// <summary>Seconds a new client waits for the host's state before deciding the host lacks this version.</summary>
+	internal const float ConnectGrace = 10f;
+
+	/// <summary>
+	/// How this player edits the cards. A client only edits the host's settings once it knows them (mirror)
+	/// or, after <see cref="ConnectGrace" />, when the channel is up; before that it waits instead of
+	/// silently writing its own settings.
+	/// </summary>
+	internal static int ClientRole(bool isClient, bool channelUp, bool mirrorValid, float secondsAsClient)
+	{
+		if (!isClient)
+		{
+			return RoleLocal;
+		}
+		if (mirrorValid)
+		{
+			return RoleShared;
+		}
+		if (secondsAsClient < ConnectGrace)
+		{
+			return RoleConnecting;
+		}
+		return channelUp ? RoleShared : RoleLocalOnly;
+	}
+
+	/// <summary>The host answers every request except a successful sync (its answer is the state push).</summary>
+	internal static bool ExpectsReply(string op)
+	{
+		return op != CardsRequest.OpSync;
+	}
+
 	/// <summary>FNV-1a of the channel key, kept positive and forced into a high range away from vanilla ViewType values.</summary>
 	internal static int StableId(string s)
 	{

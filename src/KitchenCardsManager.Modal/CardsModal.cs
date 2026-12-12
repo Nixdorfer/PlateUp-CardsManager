@@ -1219,8 +1219,23 @@ public class CardsModal : MonoBehaviour
 
 	// ----- actions -----
 
+	/// <summary>Client that just joined: edits wait for the host's state instead of changing this computer's settings.</summary>
+	private bool WaitingForHost()
+	{
+		if (!CardsNet.Connecting)
+		{
+			return false;
+		}
+		ShowNotice(CMText.Get("net.connecting"), failure: true);
+		return true;
+	}
+
 	private void ToggleEnabled(Cell cell)
 	{
+		if (WaitingForHost())
+		{
+			return;
+		}
 		bool value = !UnlockHelpers.GetEnabledState(cell.Entry.Unlock);
 		if (CardsNet.ClientMode)
 		{
@@ -1241,6 +1256,10 @@ public class CardsModal : MonoBehaviour
 
 	private void ToggleAutoAdd(Cell cell)
 	{
+		if (WaitingForHost())
+		{
+			return;
+		}
 		bool value = !UnlockHelpers.GetAutoAddState(cell.Entry.Unlock);
 		if (CardsNet.ClientMode)
 		{
@@ -1287,6 +1306,10 @@ public class CardsModal : MonoBehaviour
 
 	private void ChangeRun(Cell cell)
 	{
+		if (WaitingForHost())
+		{
+			return;
+		}
 		int id = cell.Entry.Id;
 		bool inRun = _active.Contains(id);
 		if (CardsNet.ClientMode)
@@ -1409,6 +1432,10 @@ public class CardsModal : MonoBehaviour
 		}
 		_batchArmed = null;
 		UpdateBatchLabels();
+		if (WaitingForHost())
+		{
+			return;
+		}
 		if (CardsNet.ClientMode)
 		{
 			CardsRequest request = new CardsRequest
@@ -1478,6 +1505,10 @@ public class CardsModal : MonoBehaviour
 
 	private void SetMode(int mode)
 	{
+		if (WaitingForHost())
+		{
+			return;
+		}
 		if (CardsNet.ClientMode)
 		{
 			SendToHost(new CardsRequest
@@ -1516,8 +1547,9 @@ public class CardsModal : MonoBehaviour
 			return;
 		}
 		int mode = Main.CardMode;
-		// 0 host / single player, 1 client editing the host's settings, 2 client whose host lacks this mod.
-		int role = (!CardsNet.IsClient) ? 0 : (CardsNet.ClientMode ? 1 : 2);
+		// CardsChannelCodec.Role*: host / single player, client editing the host's settings, client whose host
+		// lacks this mod, client still waiting for the host's state.
+		int role = CardsNet.Role;
 		string warning = TurboModeResolver.Warning;
 		if (mode == _shownMode && role == _shownRole && (object)warning == _shownWarning)
 		{
@@ -1531,9 +1563,14 @@ public class CardsModal : MonoBehaviour
 			_modeBackgrounds[i].color = ((i == mode) ? Lime : ButtonGrey);
 		}
 		string text = CMText.Get("mode") + ": " + CMText.Get(ModeKey(mode)) + " — " + CMText.Get(ModeKey(mode) + ".help");
-		if (role != 0)
+		if (role != CardsChannelCodec.RoleLocal)
 		{
-			text = text + "  " + CMText.Get((role == 1) ? "status.shared" : "status.client");
+			text = text + "  " + CMText.Get(role switch
+			{
+				CardsChannelCodec.RoleShared => "status.shared",
+				CardsChannelCodec.RoleConnecting => "status.connecting",
+				_ => "status.client",
+			});
 		}
 		if (!string.IsNullOrEmpty(warning))
 		{
@@ -1658,7 +1695,7 @@ public class CardsModal : MonoBehaviour
 			builder.Append(CMText.Get(_active.Contains(cell.Entry.Id) ? "tip.run.remove" : "tip.run.add"));
 			if (!CardsNet.CanChangeRun)
 			{
-				builder.Append("\n<color=#ff8080>").Append(CMText.Get("host.only")).Append("</color>");
+				builder.Append("\n<color=#ff8080>").Append(CMText.Get(CardsNet.Connecting ? "net.connecting" : "host.only")).Append("</color>");
 			}
 		}
 		return builder.ToString();

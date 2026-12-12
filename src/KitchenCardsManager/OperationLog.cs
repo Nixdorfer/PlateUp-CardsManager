@@ -30,6 +30,13 @@ internal static class OperationLog
 	{
 	}
 
+	/// <summary>Host: another player's operation finished; its result is theirs, so the last result here stays.</summary>
+	internal static void Settle(int id)
+	{
+		PendingIds.Remove(id);
+		Revision++;
+	}
+
 	internal static void SetResult(string message, bool failure)
 	{
 		ResultText = message ?? "";

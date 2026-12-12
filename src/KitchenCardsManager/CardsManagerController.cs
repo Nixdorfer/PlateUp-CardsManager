@@ -244,9 +244,14 @@ public class CardsManagerController : GameSystemBase
 			AddingID = null;
 			AddingEntity = default(Entity);
 			MissingAddUpdates = 0;
-			foreach (int item in hashSet)
+			// Called from several places (scene change, window reads, state push): always build the message in
+			// both languages, so a client that asked for the operation reads it in its own language.
+			using (CMText.CaptureBoth())
 			{
-				NotifyCompleted(item, success: false, CMText.Choose("Card operation cancelled because the restaurant changed.", "餐厅已切换，卡片操作已取消。"));
+				foreach (int item in hashSet)
+				{
+					NotifyCompleted(item, success: false, CMText.Choose("Card operation cancelled because the restaurant changed.", "餐厅已切换，卡片操作已取消。"));
+				}
 			}
 		}
 		finally
@@ -1302,10 +1307,19 @@ public class CardsManagerController : GameSystemBase
 	{
 		string local = CMText.Resolve(message);
 		Main.LogInfo(local);
+		// Another player's "+ Run" / "- Run": the result is shown to that player only; here it just stops being pending.
+		bool remote = Net.CardsRequestHandler.IsRemoteOperation(id);
 		using (CMText.SuspendCapture())
 		{
 			Invoke(OperationCompletedRaw, id, success, message);
-			Invoke(OperationCompleted, id, success, local);
+			if (remote)
+			{
+				OperationLog.Settle(id);
+			}
+			else
+			{
+				Invoke(OperationCompleted, id, success, local);
+			}
 		}
 	}
 

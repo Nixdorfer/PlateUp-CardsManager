@@ -188,5 +188,13 @@ internal static class Program
 		mirror.Clear();
 		Check(!mirror.Valid && !mirror.TryGet<int>("Mode", out _), "cleared mirror answers nothing");
 		Check(SharedPrefs.Format(true) == "1" && SharedPrefs.Format(-1) == "-1" && SharedPrefs.Format("ALL") == "ALL", "format typed setting values");
+
+		// Who edits what (host / client roles).
+		Check(CardsChannelCodec.ClientRole(false, true, true, 0f) == CardsChannelCodec.RoleLocal && CardsChannelCodec.ClientRole(false, false, false, 99f) == CardsChannelCodec.RoleLocal, "host / single player edit locally");
+		Check(CardsChannelCodec.ClientRole(true, false, false, 0f) == CardsChannelCodec.RoleConnecting && CardsChannelCodec.ClientRole(true, true, false, 1f) == CardsChannelCodec.RoleConnecting, "just joined: wait for the host's state (no local writes)");
+		Check(CardsChannelCodec.ClientRole(true, false, false, CardsChannelCodec.ConnectGrace) == CardsChannelCodec.RoleLocalOnly, "no channel after the grace period: host lacks this version");
+		Check(CardsChannelCodec.ClientRole(true, true, false, CardsChannelCodec.ConnectGrace + 1f) == CardsChannelCodec.RoleShared, "channel up after the grace period: send to the host");
+		Check(CardsChannelCodec.ClientRole(true, false, true, 0f) == CardsChannelCodec.RoleShared && CardsChannelCodec.ClientRole(true, true, true, 0f) == CardsChannelCodec.RoleShared, "host state known: send to the host (also while the channel is reconnecting)");
+		Check(!CardsChannelCodec.ExpectsReply(CardsRequest.OpSync) && new[] { CardsRequest.OpEnable, CardsRequest.OpAutoAdd, CardsRequest.OpPref, CardsRequest.OpReset, CardsRequest.OpRunAdd, CardsRequest.OpRunRemove }.All(CardsChannelCodec.ExpectsReply), "only sync has no reply to wait for");
 	}
 }
