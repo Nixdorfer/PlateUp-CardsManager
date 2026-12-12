@@ -27,6 +27,14 @@ internal static class CardPictures
 
 	private static readonly Dictionary<long, Texture2D> Cache = new Dictionary<long, Texture2D>();
 
+	/// <summary>Greyscale copies for disabled cards (see <see cref="CardGreyscale" />), per picture.</summary>
+	private static readonly Dictionary<long, Texture2D> GreyCache = new Dictionary<long, Texture2D>();
+
+	/// <summary>Kind hue kept in colour by the last greyscale card face (-1: none), for the self-test.</summary>
+	internal static float LastKeptHue { get; private set; } = -1f;
+
+	internal static int GreyCount { get; private set; }
+
 	private static readonly int NightFade = Shader.PropertyToID("_NightFade");
 
 	private static readonly Vector3 RenderPosition = new Vector3(0f, -4000f, 0f);
@@ -154,6 +162,101 @@ internal static class CardPictures
 		Cache[key2] = texture;
 		RenderedCount++;
 		return Result.Ready;
+	}
+
+	/// <summary>
+	/// Greyscale copy of a card's picture for its disabled state. On a card face the kind colour (frame
+	/// and title outline) stays; <paramref name="fallbackHue" /> (the card's kind colour) is used when
+	/// the frame colour cannot be read from the picture. Icons become fully grey. Cached per picture.
+	/// </summary>
+	internal static Texture2D Grey(Unlock unlock, Texture2D source, bool isCardFace, float fallbackHue)
+	{
+		if (unlock == null || source == null)
+		{
+			return null;
+		}
+		long key = Key(unlock.ID, isCardFace);
+		if (GreyCache.TryGetValue(key, out var cached) && cached != null)
+		{
+			return cached;
+		}
+		int width = source.width;
+		int height = source.height;
+		Color32[] pixels = ReadPixels(source);
+		if (pixels == null || pixels.Length != width * height)
+		{
+			return null;
+		}
+		byte[] rgba = new byte[pixels.Length * 4];
+		for (int i = 0; i < pixels.Length; i++)
+		{
+			rgba[i * 4] = pixels[i].r;
+			rgba[i * 4 + 1] = pixels[i].g;
+			rgba[i * 4 + 2] = pixels[i].b;
+			rgba[i * 4 + 3] = pixels[i].a;
+		}
+		float hue = -1f;
+		if (isCardFace)
+		{
+			hue = CardGreyscale.FrameHue(rgba, width, height);
+			if (hue < 0f)
+			{
+				hue = fallbackHue;
+			}
+			LastKeptHue = hue;
+		}
+		byte[] grey = CardGreyscale.Greyscale(rgba, hue);
+		for (int j = 0; j < pixels.Length; j++)
+		{
+			pixels[j] = new Color32(grey[j * 4], grey[j * 4 + 1], grey[j * 4 + 2], grey[j * 4 + 3]);
+		}
+		Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false)
+		{
+			name = "Cards Manager grey " + unlock.ID,
+			filterMode = source.filterMode,
+			wrapMode = TextureWrapMode.Clamp
+		};
+		texture.SetPixels32(pixels);
+		texture.Apply(updateMipmaps: false);
+		GreyCache[key] = texture;
+		GreyCount++;
+		return texture;
+	}
+
+	/// <summary>Pixels of a picture; textures that are not CPU-readable are copied through a render texture.</summary>
+	private static Color32[] ReadPixels(Texture2D source)
+	{
+		try
+		{
+			if (source.isReadable)
+			{
+				return source.GetPixels32();
+			}
+		}
+		catch (Exception)
+		{
+		}
+		RenderTexture previous = RenderTexture.active;
+		RenderTexture rt = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+		Texture2D copy = null;
+		try
+		{
+			Graphics.Blit(source, rt);
+			RenderTexture.active = rt;
+			copy = new Texture2D(source.width, source.height, TextureFormat.RGBA32, mipChain: false);
+			copy.ReadPixels(new Rect(0f, 0f, source.width, source.height), 0, 0);
+			copy.Apply(updateMipmaps: false);
+			return copy.GetPixels32();
+		}
+		finally
+		{
+			RenderTexture.active = previous;
+			RenderTexture.ReleaseTemporary(rt);
+			if (copy != null)
+			{
+				UnityEngine.Object.Destroy(copy);
+			}
+		}
 	}
 
 	/// <summary>Starts preparing the card element so pictures can be rendered from the next frames on.</summary>

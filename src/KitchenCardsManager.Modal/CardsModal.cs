@@ -39,6 +39,22 @@ public class CardsModal : MonoBehaviour
 
 		public Color SwatchColour;
 
+		/// <summary>The card's kind colour (frame around icon pictures, outline of a disabled card's name).</summary>
+		public Color KindColour;
+
+		public Image Frame;
+
+		public Outline NameOutline;
+
+		/// <summary>The picture in colour and, once made, its greyscale copy for the disabled state.</summary>
+		public Texture2D ColourTexture;
+
+		public Texture2D GreyTexture;
+
+		public bool GreyQueued;
+
+		public bool ShowsGrey;
+
 		public Text SwatchText;
 
 		public RawImage Picture;
@@ -121,17 +137,17 @@ public class CardsModal : MonoBehaviour
 		}
 	}
 
-	internal const string CategoryEnabled = "enabled";
+	internal const string CategoryEnabled = CardsModalKeys.Enabled;
 
 	internal const string CategoryAll = "all";
 
-	internal const string CategoryFavourites = "fav";
+	internal const string CategoryFavourites = CardsModalKeys.Favourites;
 
 	internal const string CategoryRun = "run";
 
-	internal const string CategoryAutoAdd = "autoadd";
+	internal const string CategoryAutoAdd = CardsModalKeys.AutoAdd;
 
-	internal const string CategoryDisabled = "disabled";
+	internal const string CategoryDisabled = CardsModalKeys.Disabled;
 
 	private const float Width = 1200f;
 
@@ -152,6 +168,8 @@ public class CardsModal : MonoBehaviour
 	private const float PictureWidth = 130f;
 
 	private const float PictureHeight = 138f;
+
+	private const float FrameWidth = 3f;
 
 	private const int HoverCard = 0;
 
@@ -184,6 +202,8 @@ public class CardsModal : MonoBehaviour
 	private static readonly Color Gold = new Color(1f, 0.82f, 0.25f, 1f);
 
 	private static readonly Color Muted = new Color(1f, 1f, 1f, 0.4f);
+
+	private static readonly Color DisabledName = new Color(0.82f, 0.82f, 0.82f, 1f);
 
 	private static readonly Color ButtonGrey = new Color(0.3f, 0.3f, 0.38f, 1f);
 
@@ -234,6 +254,12 @@ public class CardsModal : MonoBehaviour
 	private readonly List<Category> _categories = new List<Category>();
 
 	private readonly Queue<Cell> _pictureQueue = new Queue<Cell>();
+
+	/// <summary>Disabled cells waiting for their greyscale picture (made a few per frame).</summary>
+	private readonly List<Cell> _greyQueue = new List<Cell>();
+
+	/// <summary>Cards listed by the selected state category (Enabled, Disabled, ★, Auto-add) since it was entered.</summary>
+	private readonly CategorySnapshot _snapshot = new CategorySnapshot();
 
 	private HashSet<int> _active = new HashSet<int>();
 
@@ -520,7 +546,7 @@ public class CardsModal : MonoBehaviour
 		ReadActive();
 		RefreshMode();
 		RefreshState();
-		Refresh(resetScroll: true);
+		Refresh(resetScroll: true, reenter: true);
 		_search.ActivateInputField();
 		EventSystem.current?.SetSelectedGameObject(_search.gameObject);
 	}
@@ -561,6 +587,8 @@ public class CardsModal : MonoBehaviour
 		_cellById.Clear();
 		_categories.Clear();
 		_pictureQueue.Clear();
+		_greyQueue.Clear();
+		_snapshot.Invalidate();
 		_hovered = null;
 		_builtCatalogRevision = -1;
 		_builtCatalogSignature = "";
@@ -576,7 +604,7 @@ public class CardsModal : MonoBehaviour
 		_search.text = query;
 		RefreshMode();
 		RefreshState();
-		Refresh(resetScroll: true);
+		Refresh(resetScroll: true, reenter: true);
 	}
 
 	/// <summary>
@@ -780,6 +808,7 @@ public class CardsModal : MonoBehaviour
 		_cells.Clear();
 		_cellById.Clear();
 		_pictureQueue.Clear();
+		_greyQueue.Clear();
 		foreach (CardEntry entry in entries)
 		{
 			Cell cell2 = MakeCell(entry);
@@ -926,7 +955,11 @@ public class CardsModal : MonoBehaviour
 		catch (Exception)
 		{
 		}
+		cell.KindColour = swatch;
 		cell.SwatchColour = Color.Lerp(swatch, new Color(0.1f, 0.1f, 0.15f, 1f), 0.35f);
+		// Kind-coloured frame around icon pictures; stays in colour when the card is disabled.
+		cell.Frame = Place(Box(gameObject.transform, "Frame", swatch), PictureX - FrameWidth, PictureY - FrameWidth, PictureWidth + FrameWidth * 2f, PictureHeight + FrameWidth * 2f).GetComponent<Image>();
+		cell.Frame.raycastTarget = false;
 		cell.Swatch = Place(Box(gameObject.transform, "Swatch", cell.SwatchColour), PictureX, PictureY, PictureWidth, PictureHeight).GetComponent<Image>();
 		cell.Swatch.raycastTarget = false;
 		cell.SwatchText = MakeText(gameObject.transform, "Kind", PictureX + 4f, PictureY, PictureWidth - 8f, PictureHeight, 15, TextAnchor.MiddleCenter);
@@ -959,6 +992,10 @@ public class CardsModal : MonoBehaviour
 		cell.Name.resizeTextForBestFit = true;
 		cell.Name.resizeTextMinSize = 10;
 		cell.Name.resizeTextMaxSize = 15;
+		cell.NameOutline = cell.Name.gameObject.AddComponent<Outline>();
+		cell.NameOutline.effectColor = swatch;
+		cell.NameOutline.effectDistance = new Vector2(1.5f, -1.5f);
+		cell.NameOutline.enabled = false;
 		Text autoText;
 		Button auto = MakeButton(gameObject.transform, "AutoAdd", 6f, 208f, 64f, 22f, ButtonGrey, out autoText, 13);
 		cell.AutoBg = auto.GetComponent<Image>();
@@ -1062,12 +1099,31 @@ public class CardsModal : MonoBehaviour
 		cell.Background.color = (enabled ? CellEnabled : CellDisabled);
 		cell.StateBg.color = (enabled ? Green : Red);
 		cell.StateText.text = (enabled ? "√" : "×");
-		cell.Name.color = (enabled ? Color.white : Muted);
-		bool hasPicture = cell.PictureDone && cell.Picture.texture != null;
-		cell.Picture.color = new Color(1f, 1f, 1f, (!hasPicture) ? 0f : (enabled ? 1f : 0.4f));
-		Color swatch = cell.SwatchColour;
-		swatch.a = ((hasPicture && cell.IsCardFace) ? 0f : (enabled ? 1f : 0.45f));
+		// Disabled: grey picture and grey name, but the kind colour stays (card-face frame and title
+		// outline, the frame around icon pictures, the outline of the name).
+		cell.Name.color = (enabled ? Color.white : DisabledName);
+		cell.NameOutline.enabled = !enabled;
+		bool hasPicture = cell.PictureDone && cell.ColourTexture != null;
+		bool grey = false;
+		if (hasPicture)
+		{
+			if (!enabled && cell.GreyTexture == null && !cell.GreyQueued)
+			{
+				cell.GreyQueued = true;
+				_greyQueue.Add(cell);
+			}
+			grey = !enabled && cell.GreyTexture != null;
+			cell.Picture.texture = (grey ? cell.GreyTexture : cell.ColourTexture);
+		}
+		cell.ShowsGrey = grey;
+		// Until its greyscale copy is ready a disabled picture is shown faded, as before.
+		cell.Picture.color = new Color(1f, 1f, 1f, (!hasPicture) ? 0f : ((enabled || grey) ? 1f : 0.4f));
+		bool faceShown = hasPicture && cell.IsCardFace;
+		Color swatch = (enabled ? cell.SwatchColour : GreyOf(cell.SwatchColour));
+		swatch.a = (faceShown ? 0f : 1f);
 		cell.Swatch.color = swatch;
+		cell.Frame.color = cell.KindColour;
+		cell.Frame.gameObject.SetActive(!faceShown);
 		bool favourite = CardCatalog.IsFavourite(cell.Entry.Id);
 		cell.Star.text = (favourite ? "★" : "☆");
 		cell.Star.color = (favourite ? Gold : Color.white);
@@ -1156,7 +1212,7 @@ public class CardsModal : MonoBehaviour
 		return null;
 	}
 
-	private void Refresh(bool resetScroll)
+	private void Refresh(bool resetScroll, bool reenter = false)
 	{
 		if (_search == null)
 		{
@@ -1173,11 +1229,23 @@ public class CardsModal : MonoBehaviour
 			_selected = CategoryAll;
 			selected = FindCategory(_selected);
 		}
+		bool snapshot = selected != null && CategorySnapshot.IsStateCategory(selected.Key);
+		if (!snapshot)
+		{
+			_snapshot.Invalidate();
+		}
+		else if (_snapshot.NeedsRetake(selected.Key, _query, reenter))
+		{
+			_snapshot.Take(selected.Key, _query, from c in _cells
+				where selected.Match(c.Entry)
+				select c.Entry.Id);
+		}
 		_pictureQueue.Clear();
 		_visibleCount = 0;
 		foreach (Cell cell in _cells)
 		{
-			bool visible = CardRules.MatchesSearch(_query, cell.Entry.SearchFields, cell.Entry.Id) && (selected == null || selected.Match(cell.Entry));
+			bool member = selected == null || (snapshot ? _snapshot.Contains(cell.Entry.Id) : selected.Match(cell.Entry));
+			bool visible = CardRules.MatchesSearch(_query, cell.Entry.SearchFields, cell.Entry.Id) && member;
 			cell.Visible = visible;
 			cell.Root.SetActive(visible);
 			if (visible)
@@ -1214,7 +1282,8 @@ public class CardsModal : MonoBehaviour
 		}
 		_selected = key;
 		HideTooltip();
-		Refresh(resetScroll: true);
+		// Entering a category (again) takes a fresh list of its cards.
+		Refresh(resetScroll: true, reenter: true);
 	}
 
 	// ----- actions -----
@@ -1492,15 +1561,10 @@ public class CardsModal : MonoBehaviour
 	private void AfterStateChange()
 	{
 		Main.BumpSettingsRevision();
+		// The state categories keep the list taken when they were entered: a card toggled there stays in
+		// place (with its new badge) until the category is entered again or the search changes.
 		RefreshState();
-		if (_selected == CategoryEnabled || _selected == CategoryDisabled || _selected == CategoryFavourites || _selected == CategoryAutoAdd)
-		{
-			Refresh(resetScroll: false);
-		}
-		else
-		{
-			UpdateBatchLabels();
-		}
+		UpdateBatchLabels();
 	}
 
 	private void SetMode(int mode)
@@ -1852,11 +1916,13 @@ public class CardsModal : MonoBehaviour
 				SetPicture(cell, texture, isCardFace);
 			}
 		}
+		RenderGreyPictures(stopwatch);
 	}
 
-	private static void SetPicture(Cell cell, Texture2D texture, bool isCardFace)
+	private void SetPicture(Cell cell, Texture2D texture, bool isCardFace)
 	{
 		cell.Picture.texture = texture;
+		cell.ColourTexture = texture;
 		cell.IsCardFace = isCardFace;
 		float maxWidth = PictureWidth;
 		float maxHeight = PictureHeight;
@@ -1870,13 +1936,56 @@ public class CardsModal : MonoBehaviour
 		}
 		cell.PictureRect.anchoredPosition = new Vector2(PictureX + (maxWidth - width) / 2f, 0f - (PictureY + (maxHeight - height) / 2f));
 		cell.PictureRect.sizeDelta = new Vector2(width, height);
-		bool enabled = UnlockHelpers.GetEnabledState(cell.Entry.Unlock);
-		cell.Picture.color = new Color(1f, 1f, 1f, enabled ? 1f : 0.4f);
 		cell.SwatchText.text = "";
-		if (isCardFace)
+		UpdateCell(cell, CardsNet.InKitchen, CardsNet.CanChangeRun);
+	}
+
+	/// <summary>Greyscale copies for disabled cells, visible ones first, within the frame's picture budget.</summary>
+	private void RenderGreyPictures(Stopwatch stopwatch)
+	{
+		while (_greyQueue.Count > 0 && stopwatch.ElapsedMilliseconds < 8)
 		{
-			cell.Swatch.color = new Color(0f, 0f, 0f, 0f);
+			int index = _greyQueue.FindIndex((Cell c) => c.Visible);
+			if (index < 0)
+			{
+				index = 0;
+			}
+			Cell cell = _greyQueue[index];
+			_greyQueue.RemoveAt(index);
+			cell.GreyQueued = false;
+			if (cell.Root == null || cell.ColourTexture == null || cell.GreyTexture != null)
+			{
+				continue;
+			}
+			try
+			{
+				cell.GreyTexture = CardPictures.Grey(cell.Entry.Unlock, cell.ColourTexture, cell.IsCardFace, KindHue(cell.KindColour));
+			}
+			catch (Exception ex)
+			{
+				Main.LogWarning("Could not make the greyscale picture for " + cell.Entry.Id + ": " + ex.Message);
+			}
+			if (cell.GreyTexture == null)
+			{
+				// Keep the faded colour picture; do not try again for this cell.
+				cell.GreyQueued = true;
+				continue;
+			}
+			UpdateCell(cell, CardsNet.InKitchen, CardsNet.CanChangeRun);
 		}
+	}
+
+	/// <summary>Hue (degrees) of a clearly coloured kind colour, or -1 for greys.</summary>
+	private static float KindHue(Color colour)
+	{
+		Color.RGBToHSV(colour, out var h, out var s, out var v);
+		return (s >= 0.2f && v >= 0.15f) ? (h * 360f) : (-1f);
+	}
+
+	private static Color GreyOf(Color colour)
+	{
+		float l = (0.299f * colour.r + 0.587f * colour.g + 0.114f * colour.b) * 0.8f;
+		return new Color(l, l, l, colour.a);
 	}
 
 	// ----- self-test access -----
@@ -1892,6 +2001,35 @@ public class CardsModal : MonoBehaviour
 	internal int CardFacePictureCount => _cells.Count((Cell c) => c.PictureDone && c.Picture.texture != null && c.IsCardFace);
 
 	internal int PicturesQueued => _pictureQueue.Count;
+
+	internal int GreyPicturesQueued => _greyQueue.Count((Cell c) => c.GreyTexture == null && c.ColourTexture != null);
+
+	/// <summary>Self-test: how a cell is drawn — grey picture, frame and name outline colours.</summary>
+	internal bool TestCellLook(int id, out bool pictureGrey, out bool cardFace, out Texture2D shown, out Color frame, out bool frameShown, out Color nameOutline, out bool outlineOn)
+	{
+		pictureGrey = false;
+		cardFace = false;
+		shown = null;
+		frame = default(Color);
+		frameShown = false;
+		nameOutline = default(Color);
+		outlineOn = false;
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return false;
+		}
+		pictureGrey = cell.ShowsGrey;
+		cardFace = cell.IsCardFace;
+		shown = cell.Picture.texture as Texture2D;
+		frame = cell.Frame.color;
+		frameShown = cell.Frame.gameObject.activeSelf;
+		nameOutline = cell.NameOutline.effectColor;
+		outlineOn = cell.NameOutline.enabled;
+		return true;
+	}
+
+	/// <summary>Self-test: the cards the selected state category lists since it was entered.</summary>
+	internal bool SnapshotActive => _snapshot.Valid;
 
 	internal bool TooltipVisible => _tooltip != null && _tooltip.activeSelf;
 

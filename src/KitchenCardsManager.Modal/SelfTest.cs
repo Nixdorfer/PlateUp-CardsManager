@@ -8,6 +8,7 @@ using Kitchen;
 using KitchenCardsManager.Helpers;
 using KitchenCardsManager.Net;
 using KitchenData;
+using Unity.Entities;
 using UnityEngine;
 
 namespace KitchenCardsManager;
@@ -287,6 +288,7 @@ internal sealed class SelfTest : MonoBehaviour
 		CategoryChecks(modal);
 		yield return SearchChecks(modal);
 		yield return ToggleChecks(modal);
+		SnapshotWindowChecks(modal);
 		FavouriteChecks(modal);
 		HoverChecks(modal);
 		ButtonChecks(modal);
@@ -295,7 +297,9 @@ internal sealed class SelfTest : MonoBehaviour
 		RunChecks(modal);
 		NetworkChecks();
 		yield return ChannelChecks();
+		yield return EssentialsChecks();
 		yield return PictureChecks(modal);
+		yield return DisabledLookChecks(modal);
 		yield return Screenshots(modal);
 		CardsModal.Close();
 		yield return Frames(2);
@@ -348,6 +352,36 @@ internal sealed class SelfTest : MonoBehaviour
 		{
 			string text = CardRules.StripRichText("<sprite name=\"coin\"> Gain <b>5</b><br>more <style=desc>x</style>");
 			Assert(text == "Gain 5\nmore x", "got '" + text + "'");
+			return "";
+		});
+		Run("pure.snapshot", delegate
+		{
+			CategorySnapshot snapshot = new CategorySnapshot();
+			snapshot.Take(CardsModal.CategoryEnabled, "", new int[3] { 1, 2, 3 });
+			Assert(!snapshot.NeedsRetake(CardsModal.CategoryEnabled, "", reenter: false) && snapshot.Contains(2), "kept while the category stays selected");
+			Assert(snapshot.NeedsRetake(CardsModal.CategoryEnabled, "", reenter: true) && snapshot.NeedsRetake(CardsModal.CategoryEnabled, "x", reenter: false) && snapshot.NeedsRetake(CardsModal.CategoryDisabled, "", reenter: false), "retaken on re-entry / search / other category");
+			Assert(CategorySnapshot.IsStateCategory(CardsModal.CategoryDisabled) && !CategorySnapshot.IsStateCategory(CardsModal.CategoryAll), "state categories");
+			return "";
+		});
+		Run("pure.greyscale", delegate
+		{
+			byte[] rgba = new byte[16] { 128, 64, 200, 255, 220, 30, 30, 255, 240, 240, 240, 255, 0, 0, 0, 0 };
+			CardGreyscale.ToHsv(128, 64, 200, out var purple, out var _, out var _);
+			byte[] grey = CardGreyscale.Greyscale(rgba, purple);
+			Assert(grey[0] == 128 && grey[1] == 64 && grey[2] == 200, "kind colour kept");
+			Assert(grey[4] == grey[5] && grey[5] == grey[6] && grey[8] == grey[9] && grey[15] == 0, "others grey, alpha kept");
+			return "";
+		});
+		Run("pure.essentials", delegate
+		{
+			EssentialsPlanner.Needs needs = new EssentialsPlanner.Needs();
+			needs.Processes.Add(new EssentialsPlanner.ProcessNeed(1, 100, 1));
+			needs.Ingredients.Add(new EssentialsPlanner.ItemNeed(10, 200, dedicated: true));
+			EssentialsPlanner.KitchenState kitchen = new EssentialsPlanner.KitchenState();
+			Assert(EssentialsPlanner.Plan(needs, kitchen).Count == 2, "empty kitchen");
+			kitchen.Processes.Add(1);
+			kitchen.Items.Add(10);
+			Assert(EssentialsPlanner.Plan(needs, kitchen).Count == 0, "nothing twice");
 			return "";
 		});
 		Run("lang.resolve", delegate
@@ -669,6 +703,270 @@ internal sealed class SelfTest : MonoBehaviour
 			Assert(modal.CategoryCount(CardsModal.CategoryRun) == expected, "count " + modal.CategoryCount(CardsModal.CategoryRun) + " != " + expected);
 			return expected + " card(s) in this run";
 		});
+	}
+
+	/// <summary>
+	/// Enabled / Disabled keep the list taken when they were entered: a card toggled there stays in place
+	/// until the category is entered again.
+	/// </summary>
+	private void SnapshotWindowChecks(CardsModal modal)
+	{
+		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u is UnlockCard && u.IsUnlockable && UnlockHelpers.GetEnabledState(u));
+		if (card == null)
+		{
+			Skip("snapshot.enabled", "no enabled card");
+			return;
+		}
+		bool changed = false;
+		Run("snapshot.enabled", delegate
+		{
+			modal.TestSetSearch("");
+			modal.TestSelectCategory(CardsModal.CategoryEnabled);
+			Assert(modal.SnapshotActive && modal.VisibleIds().Contains(card.ID), "card not listed under Enabled");
+			int visible = modal.VisibleCount;
+			Assert(modal.TestClick(card.ID), "cell not found");
+			changed = true;
+			Assert(!UnlockHelpers.GetEnabledState(card), "card was not disabled");
+			Assert(modal.VisibleIds().Contains(card.ID) && modal.VisibleCount == visible, "disabled card vanished from Enabled at once");
+			Assert(modal.CellBadges(card.ID).StartsWith("×", StringComparison.Ordinal), "badge " + modal.CellBadges(card.ID));
+			// Toggling back (symmetric) keeps it in place too.
+			modal.TestClick(card.ID);
+			modal.TestClick(card.ID);
+			Assert(modal.VisibleIds().Contains(card.ID), "card moved while toggling");
+			modal.TestSelectCategory(CardsModal.CategoryAll);
+			modal.TestSelectCategory(CardsModal.CategoryEnabled);
+			Assert(!modal.VisibleIds().Contains(card.ID), "still listed after re-entering Enabled");
+			return visible + " shown while toggling; gone after re-entering";
+		});
+		Run("snapshot.disabled", delegate
+		{
+			modal.TestSelectCategory(CardsModal.CategoryDisabled);
+			Assert(modal.VisibleIds().Contains(card.ID), "disabled card not listed under Disabled");
+			Assert(modal.TestClick(card.ID) && UnlockHelpers.GetEnabledState(card), "could not enable");
+			changed = false;
+			Assert(modal.VisibleIds().Contains(card.ID), "enabled card vanished from Disabled at once");
+			modal.TestSelectCategory(CardsModal.CategoryDisabled);
+			Assert(!modal.VisibleIds().Contains(card.ID), "still listed after re-entering Disabled");
+			return "";
+		});
+		if (changed)
+		{
+			modal.TestClick(card.ID);
+		}
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		Check("snapshot.restored", UnlockHelpers.GetEnabledState(card));
+	}
+
+	/// <summary>
+	/// Disabled cells: grey picture, but the kind colour stays (card face frame / title outline, frame
+	/// around icon pictures, outline of the name).
+	/// </summary>
+	private IEnumerator DisabledLookChecks(CardsModal modal)
+	{
+		Unlock face = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => !(u is Dish) && CardPictures.TryGet(u, out var t, out var f) == CardPictures.Result.Ready && t != null && f);
+		Unlock icon = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u is Dish d && d.IconPrefab != null && CardPictures.TryGet(u, out var t2, out var f2) == CardPictures.Result.Ready && t2 != null && !f2);
+		List<Unlock> samples = new Unlock[2] { face, icon }.Where((Unlock u) => u != null).ToList();
+		if (samples.Count == 0)
+		{
+			Skip("look.disabled", "no rendered sample pictures");
+			yield break;
+		}
+		Dictionary<Unlock, bool> before = samples.ToDictionary((Unlock u) => u, UnlockHelpers.GetEnabledState);
+		CardPreferenceBatch.Set(samples, autoAdd: false, value: false);
+		Main.BumpSettingsRevision();
+		modal.TestSetSearch("");
+		modal.TestSelectCategory(CardsModal.CategoryDisabled);
+		float end = Time.realtimeSinceStartup + 15f;
+		while (Time.realtimeSinceStartup < end && (modal.GreyPicturesQueued > 0 || modal.PicturesQueued > 0))
+		{
+			yield return null;
+		}
+		yield return Frames(2);
+		foreach (Unlock unlock in samples)
+		{
+			string name = (unlock == face) ? "look.disabled.face" : "look.disabled.icon";
+			Run(name, delegate
+			{
+				Assert(modal.TestCellLook(unlock.ID, out var grey, out var cardFace, out var shown, out var frame, out var frameShown, out var outline, out var outlineOn), "cell not found");
+				Assert(grey && shown != null, "picture is not the greyscale copy");
+				Color kind = unlock.Colour;
+				kind.a = 1f;
+				Assert(outlineOn && Near(outline, kind), "name outline " + outline + " (on=" + outlineOn + ") is not the kind colour " + kind);
+				Color32[] pixels = shown.GetPixels32();
+				int coloured = pixels.Count((Color32 p) => p.a > 128 && (Math.Abs(p.r - p.g) > 12 || Math.Abs(p.g - p.b) > 12));
+				if (cardFace)
+				{
+					Assert(!frameShown, "extra frame drawn over a card face");
+					float hue = CardPictures.LastKeptHue;
+					Assert(hue >= 0f && coloured > 0, "no kind colour left on the card face (hue " + hue + ")");
+					int offHue = pixels.Count((Color32 p) => p.a > 128 && (Math.Abs(p.r - p.g) > 12 || Math.Abs(p.g - p.b) > 12) && !CardGreyscale.KeepsColour(p.r, p.g, p.b, hue));
+					Assert(offHue == 0, offHue + " coloured pixels of another hue");
+					return "card " + unlock.ID + ": " + coloured + "/" + pixels.Length + " pixels keep the kind hue " + hue.ToString("0");
+				}
+				Assert(frameShown && Near(frame, kind), "icon frame " + frame + " (shown=" + frameShown + ") is not the kind colour");
+				Assert(coloured == 0, coloured + " coloured pixels left on the icon");
+				return "dish " + unlock.ID + ": grey icon, kind-coloured frame";
+			});
+			try
+			{
+				modal.TestCellLook(unlock.ID, out var _, out var _, out var tex, out var _, out var _, out var _, out var _);
+				if (tex != null)
+				{
+					string file = (unlock == face) ? "card_face_grey_sample.png" : "dish_icon_grey_sample.png";
+					File.WriteAllBytes(Path.Combine(OutputDirectory, file), tex.EncodeToPNG());
+					Log("INFO saved " + file);
+				}
+			}
+			catch (Exception ex)
+			{
+				Log("INFO could not save the grey sample: " + ex.Message);
+			}
+		}
+		yield return Capture(modal, Locale.English, CardsModal.CategoryDisabled, null, "modal_disabled.png");
+		foreach (KeyValuePair<Unlock, bool> pair in before)
+		{
+			CardPreferenceBatch.Set(new Unlock[1] { pair.Key }, autoAdd: false, pair.Value);
+		}
+		Main.BumpSettingsRevision();
+		modal = CardsModal.Instance;
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		Check("look.restored", before.All((KeyValuePair<Unlock, bool> p) => UnlockHelpers.GetEnabledState(p.Key) == p.Value));
+	}
+
+	private static bool Near(Color a, Color b)
+	{
+		return Mathf.Abs(a.r - b.r) < 0.02f && Mathf.Abs(a.g - b.g) < 0.02f && Mathf.Abs(a.b - b.b) < 0.02f;
+	}
+
+	/// <summary>
+	/// Essential appliances for "+ Run": the list for sample dishes, a parcel posted at the front door
+	/// and, in a restaurant the self-test started itself, a dish added end to end (the self-test's own
+	/// parcels and the dish are removed again).
+	/// </summary>
+	private IEnumerator EssentialsChecks()
+	{
+		if (GameInfo.CurrentScene != SceneType.Kitchen)
+		{
+			Skip("essentials", "not in a restaurant (scene " + GameInfo.CurrentScene + ")");
+			yield break;
+		}
+		List<Dish> dishes = UnlockHelpers.GetDisplayUnlocksEnumerable().OfType<Dish>().ToList();
+		Run("essentials.samples", delegate
+		{
+			int checkedDishes = 0;
+			List<string> lines = new List<string>();
+			foreach (Dish dish in dishes)
+			{
+				List<EssentialsPlanner.Delivery> plan = CardsManagerController.TestPlan(dish, emptyKitchen: true);
+				Assert(plan != null, "no restaurant context");
+				bool hasProcessAppliance = dish.RequiredProcesses != null && dish.RequiredProcesses.Any((Process p) => p != null && p.BasicEnablingAppliance != null);
+				bool hasIngredients = dish.MinimumIngredients != null && dish.MinimumIngredients.Any((Item i) => i != null);
+				if (hasProcessAppliance)
+				{
+					Assert(plan.Any((EssentialsPlanner.Delivery d) => d.Kind == EssentialsPlanner.DeliveryKind.Appliance), dish.Name + ": required processes but no appliance in an empty kitchen");
+				}
+				if (hasIngredients)
+				{
+					Assert(plan.Any((EssentialsPlanner.Delivery d) => d.Kind == EssentialsPlanner.DeliveryKind.Ingredient), dish.Name + ": minimum ingredients but no ingredient parcel in an empty kitchen");
+				}
+				checkedDishes++;
+				if (lines.Count < 6 && plan.Count > 0)
+				{
+					lines.Add(CMText.Resolve(dish.Name + " -> " + string.Join(", ", plan.Select((EssentialsPlanner.Delivery d) => CardsManagerController.ApplianceName(d.ApplianceId)))));
+				}
+			}
+			foreach (string line in lines)
+			{
+				Log("INFO essentials (empty kitchen): " + line);
+			}
+			return checkedDishes + " dishes";
+		});
+		Run("essentials.current", delegate
+		{
+			HashSet<int> active = CardCatalog.ReadActiveIds();
+			List<string> lines = new List<string>();
+			foreach (Dish dish in dishes.Where((Dish d) => active.Contains(d.ID)))
+			{
+				List<EssentialsPlanner.Delivery> plan = CardsManagerController.TestPlan(dish, emptyKitchen: false);
+				lines.Add(dish.Name + ": " + ((plan.Count == 0) ? "complete" : CMText.Resolve(string.Join(", ", plan.Select((EssentialsPlanner.Delivery d) => CardsManagerController.ApplianceName(d.ApplianceId))))));
+			}
+			return (lines.Count == 0) ? "no dish in this run" : string.Join("; ", lines);
+		});
+		Run("essentials.post", delegate
+		{
+			List<Vector3> tiles = CardsManagerController.TestPostTiles();
+			Assert(CardsManagerController.TestPost(AssetReference.Sink, out var entity, out var tile, out var door), "parcel not created");
+			try
+			{
+				bool onPostTile = tiles.Any((Vector3 t) => Mathf.RoundToInt(t.x) == Mathf.RoundToInt(tile.x) && Mathf.RoundToInt(t.z) == Mathf.RoundToInt(tile.z));
+				Assert(onPostTile || (Mathf.Abs(tile.z - door.z) <= 3f && Mathf.Abs(tile.x - door.x) <= 1f), "parcel at " + tile + " is neither on a post tile nor by the door " + door);
+				Assert(Mathf.RoundToInt(tile.x) != Mathf.RoundToInt(door.x) || Mathf.RoundToInt(tile.z) != Mathf.RoundToInt(door.z), "parcel blocks the door");
+				return "parcel at " + tile + ", front door " + door + ", " + tiles.Count + " post tiles";
+			}
+			finally
+			{
+				CardsManagerController.TestDestroy(new Entity[1] { entity });
+			}
+		});
+		if (!HasArgument(StartRunArgument))
+		{
+			Skip("essentials.add", "adds a dish to the run: only in a restaurant the self-test started itself (" + StartRunArgument + ")");
+			yield break;
+		}
+		HashSet<int> current = CardCatalog.ReadActiveIds();
+		List<Dish> candidates = dishes.Where((Dish d) => d.IsUnlockable && !current.Contains(d.ID) && (d.Requires == null || d.Requires.All((Unlock r) => r != null && current.Contains(r.ID))) && CardsManagerController.CanUndoUnlock(d, out var _) && CardsManagerController.CanBeAddedToRun(d.ID, out var _)).ToList();
+		Dish chosen = candidates.FirstOrDefault((Dish d) => CardsManagerController.TestPlan(d, emptyKitchen: false)?.Count > 0) ?? candidates.FirstOrDefault();
+		if (chosen == null)
+		{
+			Skip("essentials.add", "no dish that can be both added and removed");
+			yield break;
+		}
+		List<EssentialsPlanner.Delivery> expected = CardsManagerController.TestPlan(chosen, emptyKitchen: false) ?? new List<EssentialsPlanner.Delivery>();
+		int id = chosen.ID;
+		bool? completed = null;
+		string completion = "";
+		Action<int, bool, string> listener = delegate(int doneId, bool ok, string message)
+		{
+			if (doneId == id)
+			{
+				completed = ok;
+				completion = message;
+			}
+		};
+		CardsManagerController.OperationCompleted += listener;
+		List<Entity> delivered = new List<Entity>();
+		try
+		{
+			string queued;
+			bool ok2 = CardsManagerController.AddProgressionUnlock(id, out queued);
+			Check("essentials.add.queued", ok2, CMText.Resolve(queued));
+			if (!ok2)
+			{
+				yield break;
+			}
+			yield return WaitFor(() => completed.HasValue, 30f);
+			delivered.AddRange(CardsManagerController.LastDeliveryEntities);
+			Check("essentials.add.applied", completed == true && CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? completion : "no completion");
+			yield return Frames(3);
+			List<EssentialsPlanner.Delivery> after = CardsManagerController.TestPlan(chosen, emptyKitchen: false) ?? new List<EssentialsPlanner.Delivery>();
+			Check("essentials.add.complete", after.Count == 0, "missing before: " + expected.Count + ", still missing: " + string.Join(", ", after.Select((EssentialsPlanner.Delivery d) => d.ToString())));
+			Check("essentials.add.no-duplicates", delivered.Count <= expected.Count, "planned " + expected.Count + ", posted " + delivered.Count + " (" + CMText.Resolve(string.Join(", ", CardsManagerController.LastDeliveryNames)) + "), by this mod " + CardsManagerController.LastDeliveryOwnCount);
+			Check("essentials.add.message", delivered.Count == 0 || completion.Contains(CMText.Choose("delivered to the front door", "已送到门口")), completion);
+			yield return Seconds(1f);
+			completed = null;
+			string queued2;
+			if (CardsManagerController.RemoveProgressionUnlock(id, out queued2))
+			{
+				yield return WaitFor(() => completed.HasValue, 30f);
+			}
+			Check("essentials.add.removed", !CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? completion : CMText.Resolve(queued2));
+		}
+		finally
+		{
+			CardsManagerController.OperationCompleted -= listener;
+			int removed = CardsManagerController.TestDestroy(delivered);
+			Log("INFO removed " + removed + " parcel(s) the self-test caused");
+		}
 	}
 
 	// ---------------------------------------------------------------- request channel (multiplayer editing)

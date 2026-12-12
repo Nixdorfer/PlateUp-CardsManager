@@ -12,7 +12,7 @@ using Unity.Entities;
 
 namespace KitchenCardsManager;
 
-public class CardsManagerController : GameSystemBase
+public partial class CardsManagerController : GameSystemBase
 {
 	private sealed class RemovalPlan
 	{
@@ -151,6 +151,7 @@ public class CardsManagerController : GameSystemBase
 		RegisterQuery<CAppliance>();
 		Queries[typeof(CCustomerType)] = GetEntityQuery(typeof(CCustomerType), typeof(CCustomerSpawnDefinition));
 		Queries[typeof(GlobalEffect)] = GetEntityQuery(new QueryHelper().All(typeof(CAppliesEffect), typeof(CEffectRangeGlobal)).None(typeof(CAppliance), typeof(CAttachedEffect)));
+		InitialiseEssentials();
 	}
 
 	private void RegisterQuery<T>() where T : struct, IComponentData
@@ -291,7 +292,8 @@ public class CardsManagerController : GameSystemBase
 				{
 					Set<CRequireStartDayWarningRecalculation>(base.EntityManager.CreateEntity());
 				}
-				NotifyCompleted(value, success: true, CMText.Choose("Added ", "已添加：") + CardName(value));
+				string delivered = DeliverEssentials(value);
+				NotifyCompleted(value, success: true, CMText.Choose("Added ", "已添加：") + CardName(value) + delivered);
 			}
 			else if (++MissingAddUpdates >= 5)
 			{
@@ -314,6 +316,7 @@ public class CardsManagerController : GameSystemBase
 					Entity entity = default(Entity);
 					try
 					{
+						RememberLettersBeforeAdd();
 						entity = base.EntityManager.CreateEntity();
 						Set(entity, new CProgressionOption
 						{

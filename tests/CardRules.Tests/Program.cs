@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using KitchenCardsManager;
+using KitchenCardsManager.Helpers;
 using KitchenCardsManager.Net;
 
 internal static class Program
@@ -84,9 +85,186 @@ internal static class Program
 		Check(Near(CardRules.FitScale(0f, 0f, 1200f, 680f, 8f), 1f), "unknown canvas size keeps scale 1");
 
 		ChannelChecks();
+		SnapshotChecks();
+		GreyscaleChecks();
+		EssentialsChecks();
 
 		Console.WriteLine(_failed == 0 ? "ALL PASSED" : (_failed + " FAILED"));
 		return _failed == 0 ? 0 : 1;
+	}
+
+	/// <summary>State categories keep the list taken when they were entered.</summary>
+	private static void SnapshotChecks()
+	{
+		Check(CategorySnapshot.IsStateCategory("enabled") && CategorySnapshot.IsStateCategory("disabled") && CategorySnapshot.IsStateCategory("fav") && CategorySnapshot.IsStateCategory("autoadd"), "state categories use a snapshot");
+		Check(!CategorySnapshot.IsStateCategory("all") && !CategorySnapshot.IsStateCategory("run") && !CategorySnapshot.IsStateCategory("kind:Main") && !CategorySnapshot.IsStateCategory(null), "other categories are live");
+		// Enabled cards 1..5; the window enters "Enabled".
+		HashSet<int> enabled = new HashSet<int> { 1, 2, 3, 4, 5 };
+		CategorySnapshot snapshot = new CategorySnapshot();
+		Check(snapshot.NeedsRetake("enabled", "", false) && !snapshot.Contains(1), "nothing listed before the category is entered");
+		snapshot.Take("enabled", "", enabled);
+		// The player (or another player through the host) disables card 3 while looking at "Enabled".
+		enabled.Remove(3);
+		Check(!snapshot.NeedsRetake("enabled", "", false), "a state change alone does not retake the list");
+		Check(snapshot.Contains(3) && snapshot.Count == 5, "disabled card stays in the Enabled list until it is entered again");
+		// Enabling it again (symmetric): still listed, nothing moves.
+		enabled.Add(3);
+		Check(snapshot.Contains(3), "re-enabled card stays in place");
+		enabled.Remove(3);
+		Check(snapshot.NeedsRetake("enabled", "", true), "entering the category again retakes the list");
+		snapshot.Take("enabled", "", enabled);
+		Check(!snapshot.Contains(3) && snapshot.Count == 4, "after re-entering, the disabled card is gone");
+		Check(snapshot.NeedsRetake("disabled", "", false), "switching category retakes the list");
+		Check(snapshot.NeedsRetake("enabled", "burg", false), "changing the search retakes the list");
+		// "Disabled" behaves the same way the other way round.
+		HashSet<int> disabled = new HashSet<int> { 3, 9 };
+		snapshot.Take("disabled", "", disabled);
+		disabled.Remove(9);
+		Check(snapshot.Contains(9) && snapshot.Key == "disabled", "enabled card stays in the Disabled list until re-entered");
+		snapshot.Invalidate();
+		Check(!snapshot.Valid && !snapshot.Contains(9) && snapshot.NeedsRetake("disabled", "", false), "invalidated snapshot lists nothing");
+	}
+
+	/// <summary>Disabled card pictures: grey, but the kind colour (frame, title outline) stays.</summary>
+	private static void GreyscaleChecks()
+	{
+		CardGreyscale.ToHsv(255, 0, 0, out float hr, out float sr, out float vr);
+		CardGreyscale.ToHsv(0, 0, 255, out float hb, out _, out _);
+		CardGreyscale.ToHsv(200, 200, 200, out _, out float sg, out _);
+		Check(Math.Abs(hr) < 0.5f && Math.Abs(sr - 1f) < 0.01f && Math.Abs(vr - 1f) < 0.01f && Math.Abs(hb - 240f) < 0.5f && sg < 0.01f, "hsv conversion");
+		Check(Math.Abs(CardGreyscale.HueDistance(350f, 10f) - 20f) < 0.01f && Math.Abs(CardGreyscale.HueDistance(90f, 270f) - 180f) < 0.01f, "hue distance wraps around");
+		// A 40 x 50 "card face": transparent margin, purple frame, white body, purple title outline,
+		// a red and a green picture area.
+		const int w = 40;
+		const int h = 50;
+		byte[] img = new byte[w * h * 4];
+		void Set(int x, int y, byte r, byte g, byte b, byte a = 255)
+		{
+			int i = (y * w + x) * 4;
+			img[i] = r;
+			img[i + 1] = g;
+			img[i + 2] = b;
+			img[i + 3] = a;
+		}
+		byte[] Px(byte[] data, int x, int y) => new[] { data[(y * w + x) * 4], data[(y * w + x) * 4 + 1], data[(y * w + x) * 4 + 2], data[(y * w + x) * 4 + 3] };
+		for (int y = 0; y < h; y++)
+		{
+			for (int x = 0; x < w; x++)
+			{
+				bool margin = x < 1 || y < 1 || x >= w - 1 || y >= h - 1;
+				bool frame = !margin && (x < 4 || y < 4 || x >= w - 4 || y >= h - 4);
+				if (margin)
+				{
+					Set(x, y, 0, 0, 0, 0);
+				}
+				else if (frame)
+				{
+					Set(x, y, 128, 64, 200);
+				}
+				else
+				{
+					Set(x, y, 240, 240, 240);
+				}
+			}
+		}
+		for (int x = 10; x < 30; x++)
+		{
+			Set(x, 8, 110, 50, 180); // title text outline, darker purple
+		}
+		for (int y = 20; y < 30; y++)
+		{
+			for (int x = 10; x < 20; x++)
+			{
+				Set(x, y, 220, 30, 30);
+				Set(x + 10, y, 40, 180, 60);
+			}
+		}
+		float hue = CardGreyscale.FrameHue(img, w, h);
+		CardGreyscale.ToHsv(128, 64, 200, out float purple, out _, out _);
+		Check(hue >= 0f && CardGreyscale.HueDistance(hue, purple) < 8f, "frame hue found on the edges (" + hue.ToString("0") + " vs " + purple.ToString("0") + ")");
+		byte[] grey = CardGreyscale.Greyscale(img, hue);
+		Check(Px(grey, 2, 20).SequenceEqual(new byte[] { 128, 64, 200, 255 }), "frame keeps its colour");
+		Check(Px(grey, 15, 8).SequenceEqual(new byte[] { 110, 50, 180, 255 }), "title outline keeps its colour");
+		byte[] red = Px(grey, 12, 22);
+		byte[] green = Px(grey, 22, 22);
+		Check(red[0] == red[1] && red[1] == red[2] && green[0] == green[1] && green[1] == green[2], "picture becomes grey");
+		byte[] white = Px(grey, 30, 40);
+		Check(white[0] == white[1] && white[0] < 240 && white[0] > 150, "card body is greyed and slightly darker (" + white[0] + ")");
+		Check(Px(grey, 0, 0)[3] == 0 && Px(grey, 10, 10)[3] == 255, "alpha kept");
+		byte[] all = CardGreyscale.Greyscale(img, -1f);
+		byte[] frameGrey = Px(all, 2, 20);
+		Check(frameGrey[0] == frameGrey[1] && frameGrey[1] == frameGrey[2], "icon pictures (no kind hue) become fully grey");
+		byte[] plain = new byte[w * h * 4];
+		for (int i = 0; i < plain.Length; i += 4)
+		{
+			plain[i] = plain[i + 1] = plain[i + 2] = 230;
+			plain[i + 3] = 255;
+		}
+		Check(CardGreyscale.FrameHue(plain, w, h) < 0f && CardGreyscale.FrameHue(null, w, h) < 0f, "no coloured frame -> no kind hue");
+		Check(CardGreyscale.Greyscale(img, hue).Length == img.Length && img[(20 * w + 12) * 4] == 220, "source picture is not modified");
+	}
+
+	/// <summary>Essential appliances for a card added to the run (the game's HandleNewDish / GrantNecessaryAppliances rules).</summary>
+	private static void EssentialsChecks()
+	{
+		const int Cook = 1, Knead = 2, Clean = 3;
+		const int Hob = 100, Counter = 101, Sink = 102, Table = 103, Oven = 104;
+		const int Meat = 10, Bun = 11, Lettuce = 12, Tomato = 13, Onion = 14, Plate = 50, Cup = 51;
+		const int MeatProvider = 200, BunProvider = 201, DefaultProvider = 299, PlateStack = 300, CupStack = 301;
+		EssentialsPlanner.Needs Burger()
+		{
+			EssentialsPlanner.Needs n = new EssentialsPlanner.Needs { CleaningApplianceId = Sink, NeedsCleaning = true };
+			n.Processes.Add(new EssentialsPlanner.ProcessNeed(Cook, Hob, 1));
+			n.Processes.Add(new EssentialsPlanner.ProcessNeed(Knead, 0, 1)); // no basic enabling appliance
+			n.Ingredients.Add(new EssentialsPlanner.ItemNeed(Meat, MeatProvider, true));
+			n.Ingredients.Add(new EssentialsPlanner.ItemNeed(Bun, BunProvider, true));
+			n.PerCustomer.Add(new EssentialsPlanner.ItemNeed(Plate, PlateStack, true));
+			return n;
+		}
+		string Text(List<EssentialsPlanner.Delivery> plan) => string.Join(",", plan.Select(d => d.ToString()));
+		List<EssentialsPlanner.Delivery> empty = EssentialsPlanner.Plan(Burger(), new EssentialsPlanner.KitchenState());
+		Check(Text(empty) == "ingredient:10,ingredient:11,appliance:100,appliance:102,appliance:300", "empty kitchen: providers, hob, sink, plates (" + Text(empty) + ")");
+		EssentialsPlanner.KitchenState kitchen = new EssentialsPlanner.KitchenState { HasCleaning = true };
+		kitchen.Processes.Add(Cook);
+		kitchen.Items.Add(Meat);
+		kitchen.ProvidedItems.Add(Plate);
+		Check(Text(EssentialsPlanner.Plan(Burger(), kitchen)) == "ingredient:11", "only what is missing (" + Text(EssentialsPlanner.Plan(Burger(), kitchen)) + ")");
+		kitchen.Items.Add(Bun);
+		Check(EssentialsPlanner.Plan(Burger(), kitchen).Count == 0, "complete kitchen: nothing delivered");
+		// Running the plan again after the delivery arrived (or the game's own parcels) never duplicates.
+		EssentialsPlanner.KitchenState after = new EssentialsPlanner.KitchenState { HasCleaning = true };
+		after.Processes.Add(Cook);
+		after.Items.UnionWith(new[] { Meat, Bun });
+		after.ProvidedItems.Add(Plate);
+		Check(EssentialsPlanner.Plan(Burger(), after).Count == 0, "no duplicates once parcels are at the door");
+		EssentialsPlanner.KitchenState blocked = new EssentialsPlanner.KitchenState { HasCleaning = true };
+		blocked.BlockedItems.Add(Bun);
+		blocked.Processes.Add(Cook);
+		blocked.ProvidedItems.Add(Plate);
+		Check(Text(EssentialsPlanner.Plan(Burger(), blocked)) == "ingredient:10", "blocked ingredients are not delivered");
+		EssentialsPlanner.Needs salad = new EssentialsPlanner.Needs();
+		salad.Ingredients.Add(new EssentialsPlanner.ItemNeed(Lettuce, MeatProvider, true));
+		salad.Ingredients.Add(new EssentialsPlanner.ItemNeed(Tomato, MeatProvider, true));
+		salad.Ingredients.Add(new EssentialsPlanner.ItemNeed(Onion, DefaultProvider, false));
+		salad.Ingredients.Add(new EssentialsPlanner.ItemNeed(Bun, DefaultProvider, false));
+		salad.Ingredients.Add(new EssentialsPlanner.ItemNeed(Bun, DefaultProvider, false));
+		salad.Processes.Add(new EssentialsPlanner.ProcessNeed(Cook, MeatProvider, 1));
+		Check(Text(EssentialsPlanner.Plan(salad, new EssentialsPlanner.KitchenState())) == "ingredient:12,ingredient:14,ingredient:11", "one parcel per dedicated provider, one per default-provider item, process covered by that provider");
+		EssentialsPlanner.Needs pizza = new EssentialsPlanner.Needs();
+		pizza.Processes.Add(new EssentialsPlanner.ProcessNeed(Clean, Oven, 2));
+		pizza.Processes.Add(new EssentialsPlanner.ProcessNeed(Knead, Counter, 0));
+		pizza.PerCustomer.Add(new EssentialsPlanner.ItemNeed(Cup, CupStack, true));
+		pizza.PerCustomer.Add(new EssentialsPlanner.ItemNeed(Plate, 0, true));
+		Check(Text(EssentialsPlanner.Plan(pizza, new EssentialsPlanner.KitchenState())) == "appliance:104,appliance:104,appliance:101,appliance:301", "enabling count respected, per-customer provider, unknown provider skipped");
+		Check(!new EssentialsPlanner.Needs { NeedsCleaning = true }.IsEmpty && new EssentialsPlanner.Needs().IsEmpty, "empty needs");
+		EssentialsPlanner.Needs cleanNoSink = new EssentialsPlanner.Needs { NeedsCleaning = true, CleaningApplianceId = Sink };
+		Check(EssentialsPlanner.Plan(cleanNoSink, new EssentialsPlanner.KitchenState { HasCleaning = true }).Count == 0, "existing cleaning process: no sink");
+		// Bigger groups: a table when no table setup seats them.
+		EssentialsPlanner.Needs large = new EssentialsPlanner.Needs { GroupSize = 6, TableApplianceId = Table };
+		Check(Text(EssentialsPlanner.Plan(large, new EssentialsPlanner.KitchenState { MaxTableSeats = 4 })) == "appliance:103", "group of 6, tables seat 4: one table");
+		Check(EssentialsPlanner.Plan(large, new EssentialsPlanner.KitchenState { MaxTableSeats = 6 }).Count == 0, "tables already seat the group");
+		Check(EssentialsPlanner.MaxSeats(4, 1, true) == 4 && EssentialsPlanner.MaxSeats(4, 2, true) == 6 && EssentialsPlanner.MaxSeats(4, 3, true) == 8 && EssentialsPlanner.MaxSeats(2, 3, false) == 2 && EssentialsPlanner.MaxSeats(4, 0, true) == 0, "table seats as the game counts them");
+		Check(EssentialsPlanner.Plan(null, kitchen).Count == 0 && EssentialsPlanner.Plan(Burger(), null).Count == 0, "missing input plans nothing");
 	}
 
 	/// <summary>Request channel: ids, codec, validation, mirror, two-language messages.</summary>
