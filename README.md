@@ -6,16 +6,18 @@ A work-in-progress improved version of **Cards Manager** for PlateUp!: a modal c
 
 | | |
 |---|---|
-| Original mod / 原作 | Cards Manager |
-| Original author / 原作者 | IcedMilo (Workshop version), based on [PlateUpCardsManager](https://github.com/UrFriendKen/PlateUpCardsManager) by UrFriendKen / IcedMilo（Workshop 版），基于 UrFriendKen 的 PlateUpCardsManager |
-| Workshop | https://steamcommunity.com/sharedfiles/filedetails/?id=3795667996 |
+| Base of this repo / 本仓库基线 | **Cards Manager Fix** 1.5.5.1-unofficial by ONO ([Steam](https://steamcommunity.com/profiles/76561198180828555)), an unofficial update of the original / 原作的非官方更新版 |
+| Base Workshop / 基线 Workshop | https://steamcommunity.com/sharedfiles/filedetails/?id=3795667996 |
+| Original mod / 原作 | **Cards Manager** by IcedMilo ([Steam](https://steamcommunity.com/profiles/76561198050366630)) |
+| Original Workshop / 原作 Workshop | https://steamcommunity.com/sharedfiles/filedetails/?id=2925956268 |
+| Original source / 原作源码 | https://github.com/UrFriendKen/PlateUpCardsManager (no license file / 未附许可证) |
 
 ## Changes compared to the original / 相比原作的更新
 
 | Area / 方面 | Status / 状态 |
 |---|---|
-| Baseline / 基线 | Decompiled Workshop version, builds unchanged (one unused `using` removed) / Workshop 版反编译，可直接编译（删去一行未使用的 `using`） |
-| Chinese localisation following the game language / 跟随游戏语言的中文本地化 | Planned / 计划中 |
+| Baseline / 基线 | Decompile of Cards Manager Fix; the optional CodelessModInterop lookup now uses reflection so it builds without that library / Cards Manager Fix 的反编译；可选库 CodelessModInterop 改为反射调用，没有它也能编译 |
+| Language / 语言 | Base already has a manual English / 简体中文 option. Planned: follow the game language automatically, incl. Traditional Chinese / 基线已有手动的英文/简体中文选项。计划：自动跟随游戏语言（含繁体） |
 | Modal browser: Enabled, All, Favourites, Main, Side… / 弹窗浏览器：已启用、全部、收藏、主食、配菜… | Planned / 计划中 |
 
 ## Build / 编译
