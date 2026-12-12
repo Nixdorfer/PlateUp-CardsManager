@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Offline checks for the pure helpers of the cards window (no game assemblies needed). Run: dotnet run -c Release -->
+  <!-- Offline checks for the pure helpers of the cards window and the request channel codec (no game assemblies needed). Run: dotnet run -c Release -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\KitchenCardsManager.Modal\CardRules.cs" Link="CardRules.cs" />
+    <Compile Include="..\..\src\KitchenCardsManager.Net\CardsChannelCodec.cs" Link="CardsChannelCodec.cs" />
   </ItemGroup>
 </Project>

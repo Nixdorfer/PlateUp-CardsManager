@@ -69,7 +69,7 @@ internal static class CMText
 		["off"] = new Translation("Off", "关闭"),
 		["heat"] = new Translation("Heat", "热力卡"),
 		["chill"] = new Translation("Chill", "清凉卡"),
-		["host.only"] = new Translation("Only the host can change cards in the current restaurant.", "只有主机可以修改当前餐厅的卡片。"),
+		["host.only"] = new Translation("Adding / removing cards needs the host to run the same Cards Manager version.", "加卡/删卡需要房主安装相同版本的卡片管理器。"),
 		["pending"] = new Translation("Request queued", "请求已受理"),
 		["complete"] = new Translation("Completed", "操作完成"),
 		["modal.title"] = new Translation("Cards Manager", "卡片管理器"),
@@ -109,7 +109,14 @@ internal static class CMText
 		["status.count"] = new Translation("Showing {0} / {1} cards", "显示 {0} / {1} 张卡片"),
 		["status.search"] = new Translation("{0} results for \"{1}\"", "搜索「{1}」：{0} 个结果"),
 		["status.hint"] = new Translation("Click: enable / disable · Right-click or ☆: favourite · F7 / Esc: close", "点击：启用/禁用 · 右键或 ☆：收藏 · F7 / Esc：关闭"),
-		["status.client"] = new Translation("Only the host's card settings affect card choices.", "只有房主的卡片设置会影响抽卡。"),
+		["status.client"] = new Translation("The host does not run this Cards Manager version: changes here stay on this computer, and only the host's settings affect card choices.", "房主没有安装相同版本的卡片管理器：这里的修改只保存在本机，只有房主的设置会影响抽卡。"),
+		["status.shared"] = new Translation("Shared with the host: every player edits the same card settings.", "与房主同步：所有玩家编辑的是同一份卡片设置。"),
+		["net.unavailable"] = new Translation("Cannot reach the host's Cards Manager right now. Try again in a moment.", "暂时无法连接房主的卡片管理器，请稍后重试。"),
+		["net.timeout"] = new Translation("The host did not answer. Try again.", "房主没有响应，请重试。"),
+		["net.invalid"] = new Translation("The host rejected the request. All players need the same Cards Manager version.", "房主拒绝了请求。所有玩家需要使用相同版本的卡片管理器。"),
+		["net.nocards"] = new Translation("The host does not have these cards (different mods?).", "房主那边没有这些卡片（模组不同？）。"),
+		["net.failed"] = new Translation("The host could not apply the change.", "房主未能应用此修改。"),
+		["net.ok"] = new Translation("Done", "完成"),
 		["status.loading"] = new Translation("Card data is not loaded yet.", "卡片数据尚未加载。"),
 		["badge.run"] = new Translation("In this run", "本局"),
 		["btn.autoadd"] = new Translation("Auto", "自动"),
@@ -195,8 +202,72 @@ internal static class CMText
 		return (value ?? string.Empty).Replace("<", "＜").Replace(">", "＞");
 	}
 
+	private static int _captureDepth;
+
+	/// <summary>
+	/// While the returned scope is open, <see cref="Choose" /> returns both languages (see
+	/// <see cref="Net.Bilingual" />), so a host message can be shown to each player in their own language.
+	/// Turn the result into display text with <see cref="Resolve" />.
+	/// </summary>
+	internal static CaptureScope CaptureBoth()
+	{
+		_captureDepth++;
+		return new CaptureScope(true);
+	}
+
+	internal readonly struct CaptureScope : IDisposable
+	{
+		private readonly bool _active;
+
+		internal CaptureScope(bool active)
+		{
+			_active = active;
+		}
+
+		public void Dispose()
+		{
+			if (_active && _captureDepth > 0)
+			{
+				_captureDepth--;
+			}
+		}
+	}
+
+	/// <summary>Plain single-language text again until the returned scope is disposed (e.g. while UI listeners run).</summary>
+	internal static SuspendScope SuspendCapture()
+	{
+		SuspendScope scope = new SuspendScope(_captureDepth);
+		_captureDepth = 0;
+		return scope;
+	}
+
+	internal readonly struct SuspendScope : IDisposable
+	{
+		private readonly int _depth;
+
+		internal SuspendScope(int depth)
+		{
+			_depth = depth;
+		}
+
+		public void Dispose()
+		{
+			_captureDepth = _depth;
+		}
+	}
+
+	/// <summary>Picks this player's language out of a two-language text (plain text is returned unchanged).</summary>
+	internal static string Resolve(string text)
+	{
+		return Net.Bilingual.Resolve(text, IsChinese);
+	}
+
 	internal static string Choose(string english, string chinese)
 	{
+		if (_captureDepth > 0)
+		{
+			return Net.Bilingual.Mark(english ?? string.Empty, chinese);
+		}
 		string text;
 		if (!IsChinese || string.IsNullOrEmpty(chinese))
 		{

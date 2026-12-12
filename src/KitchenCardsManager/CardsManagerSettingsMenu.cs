@@ -19,7 +19,7 @@ internal sealed class CardsManagerSettingsMenu : CardsManagerLocalizedMenu
 	public override void Update()
 	{
 		// The mode can also be switched in the cards window; keep this menu in step.
-		if (Main.PrefManager != null && Main.PrefManager.Get<int>("Mode") != BuiltMode)
+		if (Main.PrefManager != null && Main.CardMode != BuiltMode)
 		{
 			QueueRedraw();
 		}
@@ -28,10 +28,10 @@ internal sealed class CardsManagerSettingsMenu : CardsManagerLocalizedMenu
 
 	protected override void BuildMenu()
 	{
-		BuiltMode = Main.PrefManager.Get<int>("Mode");
+		BuiltMode = Main.CardMode;
 		AddLabel(CMText.Get("title.version", Main.MOD_VERSION));
 		Setting("mode", "Mode", new int[3] { 0, 1, 2 }, CardsManagerLocalizedMenu.Labels("mode.vanilla", "mode.blacklist", "mode.whitelist"), 1, redraw: true);
-		AddInfo(CMText.Get(Main.PrefManager.Get<int>("Mode") switch
+		AddInfo(CMText.Get(Main.CardMode switch
 		{
 			2 => "mode.whitelist.help", 
 			1 => "mode.blacklist.help", 

@@ -27,7 +27,7 @@ internal static class AutoAddPresentation
 		int viewsRevision = Main.SettingsRevision;
 		object prefManager = Main.PrefManager;
 		bool value = default(bool);
-		bool flag = Main.PrefManager == null || !Main.PrefManager.TryGet<bool>("AddRemoveValidityCheck", out value) || value;
+		bool flag = !Main.TryGetPreference<bool>("AddRemoveValidityCheck", out value) || value;
 		HashSet<int> knownStartingUnlockIDs = BeginRestaurantPatchController.GetKnownStartingUnlockIDs();
 		if (Initialised && CatalogRevision == catalogRevision && ViewsRevision == viewsRevision && Preferences == prefManager && ValidateCombinations == flag && StartingIDs.SetEquals(knownStartingUnlockIDs))
 		{

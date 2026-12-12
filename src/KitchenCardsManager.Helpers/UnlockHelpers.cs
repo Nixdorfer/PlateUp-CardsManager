@@ -407,6 +407,11 @@ internal static class UnlockHelpers
 
 	private static T ReadPreference<T>(string key, T defaultValue)
 	{
+		// On a client the host's settings are shown and edited (request channel).
+		if (Net.CardsNet.TryReadMirror<T>(key, out var mirrored))
+		{
+			return mirrored;
+		}
 		if (Main.PrefManager == null || !Main.PrefManager.TryGet<T>(key, out var value))
 		{
 			return defaultValue;

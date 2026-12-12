@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using Kitchen;
 using KitchenCardsManager.Helpers;
+using KitchenCardsManager.Net;
 using KitchenData;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -20,8 +21,9 @@ namespace KitchenCardsManager;
 /// Header: mode switch (Vanilla / Blacklist / Whitelist), search, batch enable / disable for the
 /// cards currently shown, close. Left: categories. Right: a grid of cards with picture, name and
 /// state badges. Click a card to enable / disable it; the star or right-click marks a favourite;
-/// "Auto" toggles auto-add; "+ Run" / "- Run" add or remove the card in the current restaurant
-/// (host only). Hovering a card shows its details.
+/// "Auto" toggles auto-add; "+ Run" / "- Run" add or remove the card in the current restaurant.
+/// Hovering a card shows its details. In multiplayer every player edits the host's settings and
+/// restaurant through the request channel (<see cref="CardsNet" />).
 /// </summary>
 public class CardsModal : MonoBehaviour
 {
@@ -279,7 +281,7 @@ public class CardsModal : MonoBehaviour
 
 	private int _shownMode = -1;
 
-	private bool _shownHost;
+	private int _shownRole = -1;
 
 	private string _shownWarning;
 
@@ -421,6 +423,7 @@ public class CardsModal : MonoBehaviour
 		LastUpdateFrame = Time.frameCount;
 		try
 		{
+			CardsNet.Tick();
 			CardsInputBlocker.Ensure();
 			FitWindow();
 			if (Input.GetKeyDown(KeyCode.F7) && !OtherTextFieldFocused())
@@ -1031,11 +1034,11 @@ public class CardsModal : MonoBehaviour
 	{
 		_badgeRevision = Main.SettingsRevision;
 		_operationRevision = OperationLog.Revision;
-		bool inKitchen = GameInfo.CurrentScene == SceneType.Kitchen;
-		bool isHost = NetworkHelper.IsHost();
+		bool inKitchen = CardsNet.InKitchen;
+		bool canChangeRun = CardsNet.CanChangeRun;
 		foreach (Cell cell in _cells)
 		{
-			UpdateCell(cell, inKitchen, isHost);
+			UpdateCell(cell, inKitchen, canChangeRun);
 		}
 		UpdateSidebar();
 		RefreshMode();
@@ -1052,7 +1055,7 @@ public class CardsModal : MonoBehaviour
 		}
 	}
 
-	private void UpdateCell(Cell cell, bool inKitchen, bool isHost)
+	private void UpdateCell(Cell cell, bool inKitchen, bool canChangeRun)
 	{
 		Unlock unlock = cell.Entry.Unlock;
 		bool enabled = UnlockHelpers.GetEnabledState(unlock);
@@ -1092,9 +1095,9 @@ public class CardsModal : MonoBehaviour
 		cell.RunButton.gameObject.SetActive(inKitchen);
 		if (inKitchen)
 		{
-			bool pending = OperationLog.PendingIds.Contains(cell.Entry.Id);
+			bool pending = CardsNet.IsPending(cell.Entry.Id);
 			cell.RunText.text = (pending ? "…" : CMText.Get(inRun ? "btn.run.remove" : "btn.run.add"));
-			cell.RunButton.interactable = isHost && !pending;
+			cell.RunButton.interactable = canChangeRun && !pending;
 			cell.RunBg.color = (inRun ? Orange : RunBlue);
 		}
 	}
@@ -1102,7 +1105,7 @@ public class CardsModal : MonoBehaviour
 	private void UpdateSidebar()
 	{
 		bool searching = _query.Length > 0;
-		bool inKitchen = GameInfo.CurrentScene == SceneType.Kitchen;
+		bool inKitchen = CardsNet.InKitchen;
 		foreach (Category category in _categories)
 		{
 			if (category.Heading)
@@ -1219,6 +1222,16 @@ public class CardsModal : MonoBehaviour
 	private void ToggleEnabled(Cell cell)
 	{
 		bool value = !UnlockHelpers.GetEnabledState(cell.Entry.Unlock);
+		if (CardsNet.ClientMode)
+		{
+			SendToHost(new CardsRequest
+			{
+				Op = CardsRequest.OpEnable,
+				Ids = { cell.Entry.Id },
+				Value = value
+			}, (CardsResult _) => CMText.Get("availability") + ": " + cell.Entry.Name + " · " + CMText.Get(value ? "on" : "off"));
+			return;
+		}
 		if (SetPreference(new Unlock[1] { cell.Entry.Unlock }, autoAdd: false, value, out var _))
 		{
 			ShowNotice(CMText.Get("availability") + ": " + cell.Entry.Name + " · " + CMText.Get(value ? "on" : "off"), failure: false);
@@ -1229,6 +1242,20 @@ public class CardsModal : MonoBehaviour
 	private void ToggleAutoAdd(Cell cell)
 	{
 		bool value = !UnlockHelpers.GetAutoAddState(cell.Entry.Unlock);
+		if (CardsNet.ClientMode)
+		{
+			SendToHost(new CardsRequest
+			{
+				Op = CardsRequest.OpAutoAdd,
+				Ids = { cell.Entry.Id },
+				Value = value
+			}, delegate
+			{
+				string notice = CMText.Get("autoadd") + ": " + cell.Entry.Name + " · " + CMText.Get(value ? "on" : "off");
+				return value ? (notice + " · " + UnlockHelpers.GetAutoAddStatus(cell.Entry.Unlock)) : notice;
+			});
+			return;
+		}
 		if (SetPreference(new Unlock[1] { cell.Entry.Unlock }, autoAdd: true, value, out var _))
 		{
 			Main.BumpSettingsRevision();
@@ -1262,6 +1289,11 @@ public class CardsModal : MonoBehaviour
 	{
 		int id = cell.Entry.Id;
 		bool inRun = _active.Contains(id);
+		if (CardsNet.ClientMode)
+		{
+			ChangeRunOnHost(id, inRun);
+			return;
+		}
 		string message;
 		bool ok;
 		try
@@ -1281,6 +1313,70 @@ public class CardsModal : MonoBehaviour
 		OperationLog.SetResult(message, !ok);
 		ShowNotice(OperationLog.Summary, !ok);
 		_nextActiveRead = 0f;
+		RefreshState();
+	}
+
+	/// <summary>
+	/// Client: sends an edit to the host. The window shows the change at once (mirror) and a notice
+	/// when the host confirms; a refusal reverts it and shows why, in this player's language.
+	/// </summary>
+	private void SendToHost(CardsRequest request, Func<CardsResult, string> successNotice)
+	{
+		bool sent = CardsNet.Send(request, delegate(CardsResult result)
+		{
+			if (this == null)
+			{
+				return;
+			}
+			if (result.Ok)
+			{
+				string notice = successNotice?.Invoke(result);
+				if (!string.IsNullOrEmpty(notice))
+				{
+					ShowNotice(notice, failure: false);
+				}
+			}
+			else
+			{
+				ShowNotice(CardsNet.Describe(result), failure: true);
+			}
+			AfterStateChange();
+		});
+		if (!sent)
+		{
+			ShowNotice(CMText.Get("net.unavailable"), failure: true);
+		}
+		AfterStateChange();
+	}
+
+	/// <summary>Client: "+ Run" / "- Run" are validated and applied by the host; the result comes back later.</summary>
+	private void ChangeRunOnHost(int id, bool inRun)
+	{
+		OperationLog.PendingIds.Add(id);
+		bool sent = CardsNet.Send(new CardsRequest
+		{
+			Op = inRun ? CardsRequest.OpRunRemove : CardsRequest.OpRunAdd,
+			Ids = { id }
+		}, delegate(CardsResult result)
+		{
+			string message = CardsNet.Describe(result);
+			if (!result.Ok)
+			{
+				OperationLog.PendingIds.Remove(id);
+			}
+			OperationLog.SetResult(message, !result.Ok);
+			if (this != null)
+			{
+				ShowNotice(OperationLog.Summary, !result.Ok);
+				_nextActiveRead = 0f;
+				RefreshState();
+			}
+		});
+		if (!sent)
+		{
+			OperationLog.PendingIds.Remove(id);
+			ShowNotice(CMText.Get("net.unavailable"), failure: true);
+		}
 		RefreshState();
 	}
 
@@ -1313,6 +1409,18 @@ public class CardsModal : MonoBehaviour
 		}
 		_batchArmed = null;
 		UpdateBatchLabels();
+		if (CardsNet.ClientMode)
+		{
+			CardsRequest request = new CardsRequest
+			{
+				Op = CardsRequest.OpEnable,
+				Value = value
+			};
+			request.Ids.AddRange(from u in visible
+				select u.ID);
+			SendToHost(request, (CardsResult r) => CMText.Get("batch.done", CMText.Get(value ? "batch.enable" : "batch.disable"), r.Changed));
+			return;
+		}
 		if (SetPreference(visible, autoAdd: false, value, out var changed))
 		{
 			ShowNotice(CMText.Get("batch.done", CMText.Get(value ? "batch.enable" : "batch.disable"), changed), failure: false);
@@ -1370,6 +1478,17 @@ public class CardsModal : MonoBehaviour
 
 	private void SetMode(int mode)
 	{
+		if (CardsNet.ClientMode)
+		{
+			SendToHost(new CardsRequest
+			{
+				Op = CardsRequest.OpPref,
+				Key = SharedPrefs.Mode,
+				Text = mode.ToString(System.Globalization.CultureInfo.InvariantCulture)
+			}, (CardsResult _) => CMText.Get("notice.mode", CMText.Get(ModeKey(mode))));
+			RefreshMode();
+			return;
+		}
 		if (Main.PrefManager == null)
 		{
 			return;
@@ -1396,24 +1515,25 @@ public class CardsModal : MonoBehaviour
 		{
 			return;
 		}
-		int mode = Main.PrefManager?.Get<int>("Mode") ?? 0;
-		bool isHost = NetworkHelper.IsHost();
+		int mode = Main.CardMode;
+		// 0 host / single player, 1 client editing the host's settings, 2 client whose host lacks this mod.
+		int role = (!CardsNet.IsClient) ? 0 : (CardsNet.ClientMode ? 1 : 2);
 		string warning = TurboModeResolver.Warning;
-		if (mode == _shownMode && isHost == _shownHost && (object)warning == _shownWarning)
+		if (mode == _shownMode && role == _shownRole && (object)warning == _shownWarning)
 		{
 			return;
 		}
 		_shownMode = mode;
-		_shownHost = isHost;
+		_shownRole = role;
 		_shownWarning = warning;
 		for (int i = 0; i < 3; i++)
 		{
 			_modeBackgrounds[i].color = ((i == mode) ? Lime : ButtonGrey);
 		}
 		string text = CMText.Get("mode") + ": " + CMText.Get(ModeKey(mode)) + " — " + CMText.Get(ModeKey(mode) + ".help");
-		if (!isHost)
+		if (role != 0)
 		{
-			text = text + "  " + CMText.Get("status.client");
+			text = text + "  " + CMText.Get((role == 1) ? "status.shared" : "status.client");
 		}
 		if (!string.IsNullOrEmpty(warning))
 		{
@@ -1536,7 +1656,7 @@ public class CardsModal : MonoBehaviour
 		else
 		{
 			builder.Append(CMText.Get(_active.Contains(cell.Entry.Id) ? "tip.run.remove" : "tip.run.add"));
-			if (!NetworkHelper.IsHost())
+			if (!CardsNet.CanChangeRun)
 			{
 				builder.Append("\n<color=#ff8080>").Append(CMText.Get("host.only")).Append("</color>");
 			}

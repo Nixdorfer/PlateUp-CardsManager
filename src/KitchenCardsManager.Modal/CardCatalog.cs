@@ -221,18 +221,27 @@ internal static class CardCatalog
 	}
 
 	/// <summary>
-	/// Cards active in the current restaurant: the ECS progression unlocks when available (host),
-	/// plus the game's current card list (which is also what clients see).
+	/// Cards active in the current restaurant: the ECS progression unlocks when available (host; on a
+	/// client the host's list from the request channel), plus the game's current card list.
 	/// </summary>
 	internal static HashSet<int> ReadActiveIds()
 	{
 		HashSet<int> ids;
-		bool fromEcs = CardsManagerController.TryGetCurrentUnlockIds(out ids);
+		bool fromEcs;
+		if (Net.CardsNet.IsClient && Net.CardsNet.Mirror.Valid && Net.CardsNet.Mirror.RunKnown)
+		{
+			ids = new HashSet<int>(Net.CardsNet.Mirror.Run);
+			fromEcs = true;
+		}
+		else
+		{
+			fromEcs = CardsManagerController.TryGetCurrentUnlockIds(out ids);
+		}
 		if (ids == null)
 		{
 			ids = new HashSet<int>();
 		}
-		if (GameInfo.CurrentScene != SceneType.Kitchen)
+		if (!Net.CardsNet.InKitchen || GameInfo.CurrentScene != SceneType.Kitchen)
 		{
 			ids.Clear();
 			return ids;

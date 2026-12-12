@@ -95,6 +95,9 @@ public class CardsManagerController : GameSystemBase
 
 	internal static event Action<int, bool, string> OperationCompleted;
 
+	/// <summary>Same as <see cref="OperationCompleted" />, with the message in both languages (for the request channel).</summary>
+	internal static event Action<int, bool, string> OperationCompletedRaw;
+
 	internal static bool TryGetCurrentUnlockIds(out HashSet<int> ids)
 	{
 		ids = new HashSet<int>();
@@ -253,6 +256,15 @@ public class CardsManagerController : GameSystemBase
 	}
 
 	protected override void OnUpdate()
+	{
+		// Messages are produced in both languages: a client that asked for the operation reads it in its own language.
+		using (CMText.CaptureBoth())
+		{
+			UpdateQueue();
+		}
+	}
+
+	private void UpdateQueue()
 	{
 		if (!BindRestaurantContext() || (UnlocksToAdd.Count == 0 && UnlocksToRemove.Count == 0 && !AddingID.HasValue))
 		{
@@ -1157,7 +1169,7 @@ public class CardsManagerController : GameSystemBase
 		};
 	}
 
-	private static bool CanUndoUnlock(Unlock unlock, out string message)
+	internal static bool CanUndoUnlock(Unlock unlock, out string message)
 	{
 		if ((unlock.ItemRewards != null && unlock.ItemRewards.Count > 0) || unlock.HasSubOptions)
 		{
@@ -1288,8 +1300,23 @@ public class CardsManagerController : GameSystemBase
 
 	private static void NotifyCompleted(int id, bool success, string message)
 	{
-		Main.LogInfo(message);
-		Action<int, bool, string> operationCompleted = CardsManagerController.OperationCompleted;
+		string local = CMText.Resolve(message);
+		Main.LogInfo(local);
+		using (CMText.SuspendCapture())
+		{
+			Invoke(OperationCompletedRaw, id, success, message);
+			Invoke(OperationCompleted, id, success, local);
+		}
+	}
+
+	/// <summary>Client: a card operation it asked the host for has finished (same listeners as a local operation).</summary>
+	internal static void RaiseOperationCompleted(int id, bool success, string message)
+	{
+		Invoke(OperationCompleted, id, success, message);
+	}
+
+	private static void Invoke(Action<int, bool, string> operationCompleted, int id, bool success, string message)
+	{
 		if (operationCompleted == null)
 		{
 			return;

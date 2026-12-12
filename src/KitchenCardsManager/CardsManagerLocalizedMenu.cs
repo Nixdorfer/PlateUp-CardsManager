@@ -116,7 +116,7 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 	{
 		AddLabel(CMText.Get(labelKey));
 		T value;
-		int num = (Main.PrefManager.TryGet<T>(preference, out value) ? Array.IndexOf(values, value) : (-1));
+		int num = (Main.TryGetPreference<T>(preference, out value) ? Array.IndexOf(values, value) : (-1));
 		if (num < 0)
 		{
 			num = defaultIndex;
@@ -125,6 +125,12 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 		{
 			if (index >= 0 && index < values.Length)
 			{
+				// On a client the shared settings are changed on the host (request channel).
+				if (Net.CardsNet.ClientMode && Net.SharedPrefs.IsShared(preference))
+				{
+					SendSharedSetting(preference, values[index], redraw);
+					return;
+				}
 				Main.PrefManager.Set(preference, values[index]);
 				Main.NotifyPreferencesChanged();
 				if (redraw)
@@ -133,6 +139,33 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 				}
 			}
 		}, num);
+	}
+
+	private void SendSharedSetting(string preference, object value, bool redraw)
+	{
+		bool sent = Net.CardsNet.Send(new Net.CardsRequest
+		{
+			Op = Net.CardsRequest.OpPref,
+			Key = preference,
+			Text = Net.SharedPrefs.Format(value)
+		}, delegate(Net.CardsResult result)
+		{
+			if (!result.Ok)
+			{
+				Main.LogWarning("Host refused setting " + preference + ": " + Net.CardsNet.Describe(result));
+				OperationLog.SetResult(Net.CardsNet.Describe(result), failure: true);
+			}
+			QueueRedraw();
+		});
+		if (!sent)
+		{
+			OperationLog.SetResult(CMText.Get("net.unavailable"), failure: true);
+			Main.LogWarning("Cards Manager request channel unavailable; setting " + preference + " not changed.");
+		}
+		if (redraw || !sent)
+		{
+			QueueRedraw();
+		}
 	}
 
 	protected static string[] Labels(params string[] keys)

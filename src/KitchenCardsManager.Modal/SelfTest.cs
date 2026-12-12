@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using Kitchen;
 using KitchenCardsManager.Helpers;
+using KitchenCardsManager.Net;
 using KitchenData;
 using UnityEngine;
 
@@ -292,6 +293,8 @@ internal sealed class SelfTest : MonoBehaviour
 		ModeChecks(modal);
 		yield return ExternalModeCheck(modal);
 		RunChecks(modal);
+		NetworkChecks();
+		yield return ChannelChecks();
 		yield return PictureChecks(modal);
 		yield return Screenshots(modal);
 		CardsModal.Close();
@@ -666,6 +669,238 @@ internal sealed class SelfTest : MonoBehaviour
 			Assert(modal.CategoryCount(CardsModal.CategoryRun) == expected, "count " + modal.CategoryCount(CardsModal.CategoryRun) + " != " + expected);
 			return expected + " card(s) in this run";
 		});
+	}
+
+	// ---------------------------------------------------------------- request channel (multiplayer editing)
+
+	/// <summary>Channel ids, codec and the game's network serializer (no second game instance needed).</summary>
+	private void NetworkChecks()
+	{
+		Run("net.channel-id", delegate
+		{
+			int id = (int)CardsNet.ChannelViewType;
+			int[] siblings = CardsChannelCodec.SiblingChannelIds();
+			Assert(id == CardsChannelCodec.StableId(CardsNet.Key) && (id & 0x40000000) != 0 && id > 0, "id " + id);
+			Assert(!siblings.Contains(id), "collides with a sibling mod's channel");
+			Assert(typeof(CardsRequestChannel).FullName != "AppliancePicker.Net.PickerRequestChannel" && typeof(CardsRequestChannel).FullName != "RestaurantFreeBuild.FreeBuildRequestChannel", "HandleType name");
+			return "view type " + id + ", siblings " + string.Join(",", siblings);
+		});
+		Run("net.serializer.request", delegate
+		{
+			CardsRequest request = new CardsRequest
+			{
+				Op = CardsRequest.OpEnable,
+				RequestId = "selftest:1",
+				Sender = "selftest",
+				Ids = { 3, -7, 123456789 },
+				Value = true
+			};
+			string payload = CardsChannelCodec.Encode(request);
+			Kitchen.Serializers.MessagePackSerializer<List<INetworkData>> serializer = new Kitchen.Serializers.MessagePackSerializer<List<INetworkData>>();
+			List<INetworkData> back = serializer.Deserialize(serializer.Serialize(new List<INetworkData>
+			{
+				new CommandUpdate
+				{
+					Command = new ResponseUpdateCommand(new NameplateView.ResponseData
+					{
+						NewName = payload
+					}, typeof(CardsRequestChannel), new ViewIdentifier
+					{
+						Identifier = 1
+					})
+				}
+			}));
+			Assert(back != null && back.Count == 1 && back[0] is CommandUpdate, "no command after the round trip");
+			ResponseUpdateCommand command = (ResponseUpdateCommand)((CommandUpdate)back[0]).Command;
+			Assert(command.HandleType == typeof(CardsRequestChannel), "HandleType " + command.HandleType?.AssemblyQualifiedName);
+			Assert(command.Data is NameplateView.ResponseData data && data.NewName == payload, "payload lost");
+			Assert(CardsChannelCodec.TryDecodeRequest(((NameplateView.ResponseData)command.Data).NewName, out var decoded) && decoded.Ids.Count == 3 && decoded.Value && CardsChannelCodec.Validate(decoded) == null, "decode / validate");
+			return payload.Length + " chars";
+		});
+		Run("net.serializer.state", delegate
+		{
+			CardsState state = CardsNet.BuildHostState();
+			string payload = CardsChannelCodec.Encode(state);
+			Kitchen.Serializers.MessagePackSerializer<List<INetworkData>> serializer = new Kitchen.Serializers.MessagePackSerializer<List<INetworkData>>();
+			List<INetworkData> back = serializer.Deserialize(serializer.Serialize(new List<INetworkData>
+			{
+				new EntityUpdate
+				{
+					Identifier = new ViewIdentifier
+					{
+						Identifier = 1
+					},
+					Type = MessageType.ViewUpdate,
+					Data = new AchievementDistributionView.ViewData
+					{
+						Achievement = payload
+					}
+				}
+			}));
+			Assert(back != null && back.Count == 1 && back[0] is EntityUpdate update && update.Data is AchievementDistributionView.ViewData view && view.Achievement == payload, "state lost by the serializer");
+			Assert(CardsChannelCodec.TryDecodeState(((AchievementDistributionView.ViewData)((EntityUpdate)back[0]).Data).Achievement, out var decoded), "decode");
+			Assert(decoded.Enabled.SetEquals(state.Enabled) && decoded.AutoAdd.SetEquals(state.AutoAdd) && decoded.Run.SetEquals(state.Run) && decoded.InKitchen == state.InKitchen, "sets differ");
+			int enabled = UnlockHelpers.GetAllUnlocksEnumerable().Count(UnlockHelpers.GetEnabledState);
+			Assert(decoded.Enabled.Count == enabled, "enabled " + decoded.Enabled.Count + " != " + enabled);
+			CardsMirror mirror = new CardsMirror();
+			mirror.Apply(decoded);
+			Assert(mirror.TryGet<int>("Mode", out var mode) && mode == Main.PrefManager.Get<int>("Mode"), "mirrored mode");
+			Assert(mirror.TryGet<bool>("AddRemoveValidityCheck", out var check) && check == Main.PrefManager.Get<bool>("AddRemoveValidityCheck"), "mirrored rule");
+			Unlock sample = UnlockHelpers.GetDisplayUnlocksEnumerable().First();
+			Assert(mirror.TryGet<bool>(sample.ID.ToString(CultureInfo.InvariantCulture), out var on) && on == UnlockHelpers.GetEnabledState(sample), "mirrored card state");
+			Assert(!CardsNet.TryReadMirror<int>("Mode", out var _), "host must never read the mirror");
+			return payload.Length + " chars, " + decoded.Enabled.Count + " enabled, " + decoded.AutoAdd.Count + " auto-add, " + decoded.Run.Count + " in run";
+		});
+	}
+
+	/// <summary>Host loop-back through the real channel view (the path a client's requests take on the host).</summary>
+	private IEnumerator ChannelChecks()
+	{
+		float until = Time.realtimeSinceStartup + 10f;
+		while (!CardsNet.Available && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		Check("net.channel.view", CardsNet.Available, CardsNet.Available ? "" : "no CardsChannelView (channel entity / prefab patch)");
+		if (!CardsNet.Available)
+		{
+			yield break;
+		}
+		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u.IsUnlockable);
+		if (card == null)
+		{
+			Skip("net.loopback.enable", "no card");
+			yield break;
+		}
+		bool before = UnlockHelpers.GetEnabledState(card);
+		int handled = CardsRequestHandler.Handled;
+		CardsResult result = null;
+		bool sent = CardsNet.Send(new CardsRequest
+		{
+			Op = CardsRequest.OpEnable,
+			Ids = { card.ID },
+			Value = !before
+		}, delegate(CardsResult r)
+		{
+			result = r;
+		});
+		yield return WaitFor(() => result != null, 10f);
+		Check("net.loopback.enable", sent && result != null && result.Ok && result.Changed == 1 && UnlockHelpers.GetEnabledState(card) == !before && CardsRequestHandler.Handled > handled, "sent=" + sent + " reply=" + Describe(result) + " state=" + UnlockHelpers.GetEnabledState(card));
+		result = null;
+		CardsNet.Send(new CardsRequest
+		{
+			Op = CardsRequest.OpEnable,
+			Ids = { card.ID },
+			Value = before
+		}, delegate(CardsResult r)
+		{
+			result = r;
+		});
+		yield return WaitFor(() => result != null, 10f);
+		Check("net.loopback.enable.restored", UnlockHelpers.GetEnabledState(card) == before, Describe(result));
+		result = null;
+		CardsNet.Send(new CardsRequest
+		{
+			Op = CardsRequest.OpPref,
+			Key = "Mode",
+			Text = "7"
+		}, delegate(CardsResult r)
+		{
+			result = r;
+		});
+		yield return WaitFor(() => result != null, 10f);
+		Check("net.loopback.invalid-rejected", result != null && !result.Ok && result.ErrorKey == "net.invalid", Describe(result));
+		yield return RunLoopback();
+	}
+
+	private IEnumerator RunLoopback()
+	{
+		if (GameInfo.CurrentScene != SceneType.Kitchen)
+		{
+			Skip("net.loopback.run", "not in a restaurant (scene " + GameInfo.CurrentScene + ")");
+			yield break;
+		}
+		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u is UnlockCard && u.IsUnlockable && (u.Requires == null || u.Requires.Count == 0) && CardsManagerController.CanUndoUnlock(u, out var _) && CardsManagerController.CanBeAddedToRun(u.ID, out var _));
+		if (card == null)
+		{
+			Skip("net.loopback.run", "no card that can be both added and removed");
+			yield break;
+		}
+		int id = card.ID;
+		bool? completed = null;
+		string completion = "";
+		Action<int, bool, string> listener = delegate(int doneId, bool ok, string message)
+		{
+			if (doneId == id)
+			{
+				completed = ok;
+				completion = message;
+			}
+		};
+		CardsManagerController.OperationCompleted += listener;
+		try
+		{
+			CardsResult result = null;
+			CardsNet.Send(new CardsRequest
+			{
+				Op = CardsRequest.OpRunAdd,
+				Ids = { id }
+			}, delegate(CardsResult r)
+			{
+				result = r;
+			});
+			yield return WaitFor(() => result != null, 10f);
+			Check("net.loopback.run.add.queued", result != null && result.Ok, card.Name + " (" + id + "): " + Describe(result));
+			Check("net.loopback.bilingual", result != null && result.Message.IndexOf('\u0001') >= 0 && Bilingual.Resolve(result.Message, chinese: false) != Bilingual.Resolve(result.Message, chinese: true) && Describe(result).IndexOf('\u0001') < 0, (result == null) ? "no reply" : (Bilingual.Resolve(result.Message, chinese: false) + " / " + Bilingual.Resolve(result.Message, chinese: true)));
+			if (result == null || !result.Ok)
+			{
+				yield break;
+			}
+			yield return WaitFor(() => completed.HasValue, 30f);
+			bool added = completed == true && CardCatalog.ReadActiveIds().Contains(id);
+			Check("net.loopback.run.add.applied", added, (completed.HasValue ? completion : "no completion") + "; pending=" + CardsNet.IsPending(id));
+			if (!added)
+			{
+				yield break;
+			}
+			yield return Seconds(1f);
+			completed = null;
+			result = null;
+			CardsNet.Send(new CardsRequest
+			{
+				Op = CardsRequest.OpRunRemove,
+				Ids = { id }
+			}, delegate(CardsResult r)
+			{
+				result = r;
+			});
+			yield return WaitFor(() => result != null, 10f);
+			Check("net.loopback.run.remove.queued", result != null && result.Ok, Describe(result));
+			if (result == null || !result.Ok)
+			{
+				yield break;
+			}
+			yield return WaitFor(() => completed.HasValue, 30f);
+			Check("net.loopback.run.remove.applied", completed == true && !CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? completion : "no completion");
+		}
+		finally
+		{
+			CardsManagerController.OperationCompleted -= listener;
+		}
+	}
+
+	private static string Describe(CardsResult result)
+	{
+		return (result == null) ? "no reply" : ((result.Ok ? "ok: " : "failed: ") + CardsNet.Describe(result));
+	}
+
+	private static IEnumerator WaitFor(Func<bool> condition, float seconds)
+	{
+		float end = Time.realtimeSinceStartup + seconds;
+		while (!condition() && Time.realtimeSinceStartup < end)
+		{
+			yield return null;
+		}
 	}
 
 	private IEnumerator PictureChecks(CardsModal modal)

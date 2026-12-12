@@ -80,6 +80,27 @@ internal class Main : BaseMod
 
 	internal static bool WhitelistModeEnabled => (PrefManager?.Get<int>("Mode") ?? 0) == 2;
 
+	/// <summary>Card selection mode (0 Vanilla, 1 Blacklist, 2 Whitelist) as shown in the UI: the host's on a client.</summary>
+	internal static int CardMode
+	{
+		get
+		{
+			int value;
+			return TryGetPreference<int>("Mode", out value) ? value : 0;
+		}
+	}
+
+	/// <summary>Reads a preference for the UI: the host's value on a client (request channel), the local one otherwise.</summary>
+	internal static bool TryGetPreference<T>(string key, out T value)
+	{
+		if (Net.CardsNet.TryReadMirror<T>(key, out value))
+		{
+			return true;
+		}
+		value = default(T);
+		return PrefManager != null && PrefManager.TryGet<T>(key, out value);
+	}
+
 	internal static HashSet<int> StartingUnlocks { get; private set; } = new HashSet<int>();
 
 	public Main()
@@ -105,6 +126,7 @@ internal class Main : BaseMod
 	{
 		LogWarning("com.icedmilo.cardmanagerfix v2.0.0-unofficial build in use!");
 		// Created lazily (and recreated if needed) once the game is ticking, so F7 works from the start.
+		Net.CardsNet.InstallAssemblyResolve();
 		CardsModal.HookSelfHeal();
 		SelfTest.StartIfRequested();
 		AddGameDataObject<VariableParameterUnlockCard>();
