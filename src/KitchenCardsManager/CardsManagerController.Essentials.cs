@@ -151,7 +151,8 @@ public partial class CardsManagerController
 		{
 			return "";
 		}
-		return CMText.Choose(" · delivered to the front door: ", " · 已送到门口：") + string.Join(", ", names);
+		// The markers also tell the cards window's undo that this "+ Run" posted parcels.
+		return CMText.Choose(UndoEntry.DeliveredMarkerEn, UndoEntry.DeliveredMarkerZh) + string.Join(", ", names);
 	}
 
 	private int ParcelAppliance(Entity entity)
