@@ -1578,6 +1578,9 @@ public class CardsModal : MonoBehaviour
 			yield break;
 		}
 		_capturing = true;
+		// Switching the canvas below re-lays out the grid, which fires the scroll event that hides the
+		// tooltip; remember the hovered cell so the capture still shows it.
+		Cell hovered = (_tooltip != null && _tooltip.activeSelf) ? _hovered : null;
 		Canvas canvas = _root.GetComponent<Canvas>();
 		GameObject cameraObject = new GameObject("Cards Manager capture camera");
 		cameraObject.transform.position = new Vector3(0f, 9000f, 0f);
@@ -1614,6 +1617,11 @@ public class CardsModal : MonoBehaviour
 		try
 		{
 			Canvas.ForceUpdateCanvases();
+			if (hovered != null)
+			{
+				ShowTooltip(hovered);
+				Canvas.ForceUpdateCanvases();
+			}
 			camera.Render();
 			RenderTexture previous = RenderTexture.active;
 			RenderTexture.active = texture;

@@ -22,6 +22,12 @@ internal sealed class SelfTest : MonoBehaviour
 {
 	internal const string Argument = "--cardsmgr-selftest";
 
+	/// <summary>Leave the title screen, enter the HQ and start a random restaurant before testing.</summary>
+	internal const string StartRunArgument = "--cardsmgr-selftest-startrun";
+
+	/// <summary>Quit the game once the self-test is done.</summary>
+	internal const string QuitArgument = "--cardsmgr-selftest-quit";
+
 	private const string OutputDirectory = "D:/Proj/PlateUp/_test/CardsManager";
 
 	private string _resultPath;
@@ -30,23 +36,77 @@ internal sealed class SelfTest : MonoBehaviour
 
 	private int _failed;
 
-	internal static void StartIfRequested()
+	private static bool _armed;
+
+	private static SelfTest _runner;
+
+	private static bool _runnerStarted;
+
+	private static bool _finished;
+
+	private static float _nextTick;
+
+	private static bool HasArgument(string argument)
 	{
-		string[] args;
 		try
 		{
-			args = Environment.GetCommandLineArgs();
+			return Environment.GetCommandLineArgs().Any((string a) => string.Equals(a, argument, StringComparison.OrdinalIgnoreCase));
 		}
 		catch (Exception)
 		{
+			return false;
+		}
+	}
+
+	internal static void StartIfRequested()
+	{
+		if (_armed || !HasArgument(Argument))
+		{
 			return;
 		}
-		if (args.Any((string a) => string.Equals(a, Argument, StringComparison.OrdinalIgnoreCase)))
+		_armed = true;
+		// A MonoBehaviour created during mod activation is destroyed by the boot sequence before Start()
+		// runs, so the runner is created lazily from a render callback once the game is ticking.
+		Application.onBeforeRender += EnsureRunner;
+		Main.LogInfo("[selftest] armed");
+	}
+
+	private static void EnsureRunner()
+	{
+		if (_finished || _runner != null || Time.realtimeSinceStartup < _nextTick)
 		{
-			GameObject gameObject = new GameObject("Cards Manager self-test");
-			UnityEngine.Object.DontDestroyOnLoad(gameObject);
-			gameObject.AddComponent<SelfTest>();
+			return;
 		}
+		_nextTick = Time.realtimeSinceStartup + 1f;
+		// Wait until the boot sequence is over (title screen or later); it destroys earlier objects.
+		if (GameInfo.CurrentScene == SceneType.Null && UnityEngine.Object.FindObjectOfType<MainMenuView>() == null)
+		{
+			return;
+		}
+		if (_runnerStarted)
+		{
+			Main.LogWarning("[selftest] runner was destroyed, restarting it");
+		}
+		GameObject gameObject = new GameObject("Cards Manager self-test");
+		UnityEngine.Object.DontDestroyOnLoad(gameObject);
+		_runner = gameObject.AddComponent<SelfTest>();
+	}
+
+	private float _nextHeartbeat;
+
+	private void Update()
+	{
+		if (_finished || Time.realtimeSinceStartup < _nextHeartbeat)
+		{
+			return;
+		}
+		_nextHeartbeat = Time.realtimeSinceStartup + 15f;
+		Main.LogInfo("[selftest] heartbeat t=" + (int)Time.realtimeSinceStartup + " frame=" + Time.frameCount + " scene=" + GameInfo.CurrentScene + " menu=" + (UnityEngine.Object.FindObjectOfType<MainMenuView>() != null) + " play=" + Session.NetworkedPlayState);
+	}
+
+	private void OnDestroy()
+	{
+		Main.LogInfo("[selftest] runner destroyed");
 	}
 
 	private void Log(string line)
@@ -120,10 +180,15 @@ internal sealed class SelfTest : MonoBehaviour
 
 	private IEnumerator Start()
 	{
+		_runnerStarted = true;
 		Directory.CreateDirectory(OutputDirectory);
 		_resultPath = Path.Combine(OutputDirectory, "result.txt");
 		File.WriteAllText(_resultPath, "");
 		Log("Cards Manager " + Main.MOD_VERSION + " self-test started " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+		if (HasArgument(StartRunArgument))
+		{
+			yield return StartRun();
+		}
 		float deadline = Time.realtimeSinceStartup + 900f;
 		while (Time.realtimeSinceStartup < deadline && !DataReady())
 		{
@@ -177,6 +242,11 @@ internal sealed class SelfTest : MonoBehaviour
 		CardsModal.Close();
 		Log("Summary: " + _passed + " passed, " + _failed + " failed");
 		Log("SELFTEST DONE");
+		_finished = true;
+		if (HasArgument(QuitArgument))
+		{
+			Application.Quit();
+		}
 	}
 
 	private static bool DataReady()
@@ -577,5 +647,125 @@ internal sealed class SelfTest : MonoBehaviour
 			message = result;
 		});
 		Check("screenshot " + fileName, ok && File.Exists(Path.Combine(OutputDirectory, fileName)), message);
+	}
+
+	// ---------------------------------------------------------------- reaching a restaurant
+
+	/// <summary>
+	/// The game boots into the title screen (scene Null) and waits for a key press. This does what the
+	/// single-player menu does: pairs the keyboard as a local player, picks an existing profile that does
+	/// not need the tutorial and calls Session.CreateGame without networking, which leads to the HQ.
+	/// </summary>
+	private IEnumerator StartGameFromMenu()
+	{
+		if (Session.NetworkedPlayState != Platforms.NetworkedPlayState.NotInGame)
+		{
+			yield break;
+		}
+		float until = Time.realtimeSinceStartup + 90f;
+		while (UnityEngine.Object.FindObjectOfType<MainMenuView>() == null && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		Log("INFO title screen reached, scene=" + GameInfo.CurrentScene);
+		yield return new WaitForSecondsRealtime(3f);
+		System.Collections.IDictionary players = null;
+		try
+		{
+			const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+			Controllers.InputSource source = Controllers.InputSourceIdentifier.Default;
+			players = typeof(Controllers.BaseInputSource).GetField("Players", flags)?.GetValue(source) as System.Collections.IDictionary;
+			if (players != null && players.Count == 0)
+			{
+				Type inputSystem = Type.GetType("UnityEngine.InputSystem.InputSystem, Unity.InputSystem");
+				IEnumerable devices = inputSystem?.GetProperty("devices")?.GetValue(null) as IEnumerable;
+				object keyboard = devices?.Cast<object>().FirstOrDefault((object d) => (d.GetType().GetProperty("path")?.GetValue(d) as string) == "/Keyboard");
+				Log("INFO pairing keyboard: " + (keyboard != null));
+				typeof(Controllers.InputSource).GetMethod("AssignController", flags)?.Invoke(source, new object[1] { keyboard });
+			}
+		}
+		catch (Exception ex)
+		{
+			Log("INFO pair keyboard failed: " + ex);
+		}
+		until = Time.realtimeSinceStartup + 15f;
+		while (players != null && players.Count == 0 && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(0.5f);
+		}
+		try
+		{
+			if (players == null || players.Count == 0)
+			{
+				Log("INFO create game: no local input player");
+				yield break;
+			}
+			int playerId = (int)players.Keys.Cast<object>().First();
+			ProfileIdentifier profile = default(ProfileIdentifier);
+			bool found = false;
+			foreach (ProfileIdentifier candidate in ProfileStore.Main.AvailableProfiles())
+			{
+				if (ProfileStore.Main.TryGetProfile(candidate, out var data) && !data.RequiresTutorial)
+				{
+					profile = candidate;
+					found = true;
+					break;
+				}
+			}
+			if (!found)
+			{
+				profile = ProfileAccessor.EnsureProfile(Controllers.InputSourceIdentifier.Default.GetPlatformUser(playerId)).Identifier;
+			}
+			Session.RetainedPlayers.Clear();
+			Session.RetainedPlayers.Add(new RetainedPlayer
+			{
+				PlayerProfile = profile,
+				InputPlayerID = playerId
+			});
+			Session.CreateGame(allow_networking: false, retain_players: false);
+			Log("INFO create game: player=" + playerId + " profile=" + profile + " (existing=" + found + ")");
+		}
+		catch (Exception ex2)
+		{
+			Log("INFO create game failed: " + ex2);
+		}
+	}
+
+	/// <summary>
+	/// Starts a random new restaurant from the HQ through the game's own
+	/// BeginRestaurant.InitialiseRandomRestaurant. Writes an autosave of the new run.
+	/// </summary>
+	private IEnumerator StartRun()
+	{
+		yield return StartGameFromMenu();
+		float until = Time.realtimeSinceStartup + 180f;
+		while (GameInfo.CurrentScene != SceneType.Franchise && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		yield return new WaitForSecondsRealtime(5f);
+		IEnumerator routine = null;
+		try
+		{
+			Type type = Type.GetType("Kitchen.BeginRestaurant, Kitchen.FranchiseMode");
+			object instance = type?.GetProperty("Instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public)?.GetValue(null);
+			routine = instance?.GetType().GetMethod("InitialiseRandomRestaurant")?.Invoke(instance, null) as IEnumerator;
+			Log("INFO start run: scene=" + GameInfo.CurrentScene + " BeginRestaurant=" + (instance != null) + " routine=" + (routine != null));
+		}
+		catch (Exception ex)
+		{
+			Log("INFO start run failed: " + ex);
+		}
+		if (routine != null)
+		{
+			StartCoroutine(routine);
+		}
+		until = Time.realtimeSinceStartup + 120f;
+		while (GameInfo.CurrentScene != SceneType.Kitchen && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		Log("INFO after start run: scene=" + GameInfo.CurrentScene);
+		yield return new WaitForSecondsRealtime(8f);
 	}
 }
