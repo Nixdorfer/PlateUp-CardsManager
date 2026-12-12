@@ -93,6 +93,25 @@ public partial class CardsManagerController
 	/// </summary>
 	private string DeliverEssentials(int unlockID)
 	{
+		// Never let a problem here skip the completion notice: the requesting player (maybe a client)
+		// would otherwise keep waiting for this card forever.
+		try
+		{
+			return DeliverEssentialsCore(unlockID);
+		}
+		catch (Exception ex)
+		{
+			Main.LogWarning("Could not list the parcels delivered for " + unlockID + ": " + ex);
+			return "";
+		}
+		finally
+		{
+			_lettersBeforeAdd.Clear();
+		}
+	}
+
+	private string DeliverEssentialsCore(int unlockID)
+	{
 		LastDeliveryNames.Clear();
 		LastDeliveryEntities.Clear();
 		LastDeliveryOwnCount = 0;
