@@ -327,6 +327,15 @@ public class CardsModal : MonoBehaviour
 	/// <summary>"+ Run" / "- Run" of this window still being applied by the restaurant, by card id.</summary>
 	private readonly Dictionary<int, RunStep> _runSteps = new Dictionary<int, RunStep>();
 
+	/// <summary>
+	/// This window's operations (clicks, undo, redo) still waiting for their result, with the time they
+	/// started. Ctrl+Z / Ctrl+Y wait for them, so the stacks always hold what the player has seen happen.
+	/// </summary>
+	private readonly Dictionary<UndoEntry, float> _inFlight = new Dictionary<UndoEntry, float>();
+
+	/// <summary>An operation older than this no longer holds the keys (its result may never come).</summary>
+	private const float InFlightLimit = CardsNet.ReplyTimeout + 15f;
+
 	private bool _undoScopeKnown;
 
 	private bool _undoShared;
@@ -1387,6 +1396,7 @@ public class CardsModal : MonoBehaviour
 		// Only the cards that actually change are recorded (and sent), so undo restores exactly those.
 		UndoEntry entry = _history.Create(UndoKind.Enable);
 		entry.Value = value;
+		entry.Batch = true;
 		entry.Ids.AddRange(UndoEntry.Changing(visible.Select((Unlock u) => new KeyValuePair<int, bool>(u.ID, UnlockHelpers.GetEnabledState(u))), value));
 		if (entry.IsEmpty)
 		{
@@ -1411,9 +1421,8 @@ public class CardsModal : MonoBehaviour
 	// ----- undo / redo -----
 
 	/// <summary>
-	/// Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z while the window is open. A focused text field that has text keeps
-	/// the keys (the search box is focused whenever the window opens; while it is empty there is nothing
-	/// in it to undo, so the keys undo the last card operation).
+	/// Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z while the window is open, also while the search box is focused (it is
+	/// a plain Unity text field without an undo of its own).
 	/// </summary>
 	private void HandleUndoKeys()
 	{
@@ -1435,7 +1444,10 @@ public class CardsModal : MonoBehaviour
 		}
 	}
 
-	/// <summary>A text field is being edited (or an IME composition is open): the keys belong to it.</summary>
+	/// <summary>
+	/// An IME composition is open, or a text field other than the search box is being edited: the keys
+	/// belong to it. The search box (a legacy UGUI InputField: Ctrl+A / C / V / X only, no undo) lets them through.
+	/// </summary>
 	private bool UndoKeysBlocked()
 	{
 		if (!string.IsNullOrEmpty(Input.compositionString))
@@ -1444,15 +1456,52 @@ public class CardsModal : MonoBehaviour
 		}
 		GameObject selected = EventSystem.current?.currentSelectedGameObject;
 		InputField field = (selected != null) ? selected.GetComponent<InputField>() : null;
-		if (field == null || !field.isFocused)
+		return field != null && field.isFocused && field != _search;
+	}
+
+	/// <summary>An operation of this window is still waiting for its result (host reply, queued "+ Run").</summary>
+	private bool OperationRunning()
+	{
+		if (_inFlight.Count == 0)
 		{
 			return false;
 		}
-		return field != _search || !string.IsNullOrEmpty(field.text);
+		float now = Time.unscaledTime;
+		List<UndoEntry> stale = null;
+		foreach (KeyValuePair<UndoEntry, float> pair in _inFlight)
+		{
+			if (now - pair.Value > InFlightLimit)
+			{
+				(stale ?? (stale = new List<UndoEntry>())).Add(pair.Key);
+			}
+		}
+		if (stale != null)
+		{
+			foreach (UndoEntry entry in stale)
+			{
+				_inFlight.Remove(entry);
+			}
+		}
+		return _inFlight.Count > 0;
+	}
+
+	/// <summary>Ctrl+Z / Ctrl+Y right after a click whose result has not come back: wait for it (with a notice).</summary>
+	private bool WaitingForOperation()
+	{
+		if (!OperationRunning())
+		{
+			return false;
+		}
+		ShowNotice(CMText.Get("undo.busy"), failure: true);
+		return true;
 	}
 
 	private void UndoLast()
 	{
+		if (WaitingForOperation())
+		{
+			return;
+		}
 		UndoEntry top = _history.PeekUndo;
 		if (top == null)
 		{
@@ -1471,6 +1520,10 @@ public class CardsModal : MonoBehaviour
 
 	private void RedoLast()
 	{
+		if (WaitingForOperation())
+		{
+			return;
+		}
 		UndoEntry top = _history.PeekRedo;
 		if (top == null)
 		{
@@ -1503,11 +1556,13 @@ public class CardsModal : MonoBehaviour
 			{
 				_history.Clear();
 				_runSteps.Clear();
+				_inFlight.Clear();
 			}
 			else if (scene != _undoScene || inKitchen != _undoInKitchen)
 			{
 				_history.RemoveRunEntries();
 				_runSteps.Clear();
+				_inFlight.Clear();
 			}
 		}
 		_undoScopeKnown = true;
@@ -1520,6 +1575,7 @@ public class CardsModal : MonoBehaviour
 	private void Apply(UndoEntry entry, UndoStep step)
 	{
 		UndoEntry op = entry.For(step);
+		_inFlight[entry] = Time.unscaledTime;
 		switch (op.Kind)
 		{
 		case UndoKind.Enable:
@@ -1540,23 +1596,26 @@ public class CardsModal : MonoBehaviour
 
 	/// <summary>
 	/// The operation of <paramref name="entry" /> finished: moves it to the right stack. A failed undo / redo
-	/// goes back on its stack to be tried again, unless it can never work (then the notice says it was dropped).
+	/// goes back on its stack only when the failure is <paramref name="transient" /> (no reply, not sent,
+	/// another operation on the card still running); otherwise it is dropped and the notice says so, so
+	/// one entry the game keeps refusing never blocks the entries under it.
 	/// </summary>
-	private void Finished(UndoEntry entry, UndoStep step, bool ok)
+	private void Finished(UndoEntry entry, UndoStep step, bool ok, bool transient = false)
 	{
+		_inFlight.Remove(entry);
 		if (!ok)
 		{
 			if (step == UndoStep.Do)
 			{
 				return;
 			}
-			if (CannotEverApply(entry.For(step)))
+			if (UndoEntry.KeepAfterFailure(step, transient, CannotEverApply(entry.For(step))))
 			{
-				ShowNotice(_notice + CMText.Get("undo.dropped"), failure: true);
+				_history.Restore(entry, step);
 			}
 			else
 			{
-				_history.Restore(entry, step);
+				ShowNotice(_notice + CMText.Get("undo.dropped"), failure: true);
 			}
 			return;
 		}
@@ -1629,7 +1688,7 @@ public class CardsModal : MonoBehaviour
 		bool autoAdd = op.Kind == UndoKind.AutoAdd;
 		string what = CMText.Get(autoAdd ? "autoadd" : "availability");
 		string state = CMText.Get(op.Value ? "on" : "off");
-		if (op.Ids.Count != 1)
+		if (op.Batch || op.Ids.Count != 1)
 		{
 			return (step == UndoStep.Do) ? CMText.Get("batch.done", CMText.Get(op.Value ? "batch.enable" : "batch.disable"), changed) : CMText.Get("undo.cards", what, op.Ids.Count, state);
 		}
@@ -1653,9 +1712,9 @@ public class CardsModal : MonoBehaviour
 				Value = op.Value
 			};
 			request.Ids.AddRange(op.Ids);
-			SendToHost(request, step, (CardsResult r) => PoolNotice(op, step, r.Changed), delegate(bool ok)
+			SendToHost(request, step, (CardsResult r) => PoolNotice(op, step, r.Changed), delegate(bool ok, bool transient)
 			{
-				Finished(entry, step, ok);
+				Finished(entry, step, ok, transient);
 			});
 			return;
 		}
@@ -1712,9 +1771,9 @@ public class CardsModal : MonoBehaviour
 				Op = CardsRequest.OpPref,
 				Key = SharedPrefs.Mode,
 				Text = mode.ToString(System.Globalization.CultureInfo.InvariantCulture)
-			}, step, (CardsResult _) => notice, delegate(bool ok)
+			}, step, (CardsResult _) => notice, delegate(bool ok, bool transient)
 			{
-				Finished(entry, step, ok);
+				Finished(entry, step, ok, transient);
 			});
 			RefreshMode();
 			return;
@@ -1722,7 +1781,7 @@ public class CardsModal : MonoBehaviour
 		if (Main.PrefManager == null)
 		{
 			Notice(step, CMText.Get("net.failed"), failure: true);
-			Finished(entry, step, ok: false);
+			Finished(entry, step, ok: false, transient: true);
 			return;
 		}
 		Main.PrefManager.Set("Mode", mode);
@@ -1737,12 +1796,26 @@ public class CardsModal : MonoBehaviour
 	/// "- Run" path, undoing "- Run" adds it again). The operation is queued, so the entry only moves
 	/// when it has finished (<see cref="OnOperationCompleted" />). A card that cannot be removed (rewards,
 	/// extra choices, effects that cannot be reversed…) cannot be undone: the reason is shown and the
-	/// entry is dropped. Appliances delivered by "+ Run" stay, as with "- Run".
+	/// entry is dropped. Appliances delivered by "+ Run" stay, as with "- Run". An undo / redo whose
+	/// target is already there (another player took the card out meanwhile) simply counts as done.
 	/// </summary>
 	private void ApplyRun(UndoEntry entry, UndoEntry op, UndoStep step)
 	{
 		int id = op.Ids[0];
 		bool add = op.Value;
+		if (step != UndoStep.Do && UndoEntry.AlreadyApplied(op, InRunNow(id)))
+		{
+			Notice(step, CMText.Get(add ? "undo.run.already.in" : "undo.run.already.out", CardLabel(id)), failure: false);
+			Finished(entry, step, ok: true);
+			return;
+		}
+		if (_runSteps.ContainsKey(id) || OperationLog.PendingIds.Contains(id))
+		{
+			// The restaurant / host would refuse it anyway; do not lose track of the operation still waiting.
+			Notice(step, CMText.Get("run.pending", CardLabel(id)), failure: true);
+			Finished(entry, step, ok: false, transient: true);
+			return;
+		}
 		if (UseChannel)
 		{
 			ChangeRunOnHost(id, add, entry, step);
@@ -1775,6 +1848,24 @@ public class CardsModal : MonoBehaviour
 		RefreshState();
 	}
 
+	/// <summary>Is the card in the current run right now? Null when that cannot be told (no restaurant, read failed).</summary>
+	private static bool? InRunNow(int id)
+	{
+		try
+		{
+			if (!CardsNet.InKitchen)
+			{
+				return null;
+			}
+			return CardCatalog.ReadActiveIds().Contains(id);
+		}
+		catch (Exception ex)
+		{
+			Main.LogWarning("Could not read the current cards: " + ex.Message);
+			return null;
+		}
+	}
+
 	/// <summary>A "+ Run" / "- Run" (or its undo / redo) waiting for the restaurant to apply it.</summary>
 	private readonly struct RunStep
 	{
@@ -1802,7 +1893,8 @@ public class CardsModal : MonoBehaviour
 	/// Client: sends an edit to the host. The window shows the change at once (mirror) and a notice
 	/// when the host confirms; a refusal reverts it and shows why, in this player's language.
 	/// </summary>
-	private void SendToHost(CardsRequest request, UndoStep step, Func<CardsResult, string> successNotice, Action<bool> completed)
+	/// <paramref name="completed" /> gets (ok, transient): transient = no reply in time or not sent at all.
+	private void SendToHost(CardsRequest request, UndoStep step, Func<CardsResult, string> successNotice, Action<bool, bool> completed)
 	{
 		bool sent = CardsNet.Send(request, delegate(CardsResult result)
 		{
@@ -1822,27 +1914,25 @@ public class CardsModal : MonoBehaviour
 			{
 				Notice(step, CardsNet.Describe(result), failure: true);
 			}
-			completed?.Invoke(result.Ok);
+			completed?.Invoke(result.Ok, IsTimeout(result));
 			AfterStateChange();
 		});
 		if (!sent)
 		{
 			Notice(step, CMText.Get("net.unavailable"), failure: true);
-			completed?.Invoke(false);
+			completed?.Invoke(false, true);
 		}
 		AfterStateChange();
+	}
+
+	private static bool IsTimeout(CardsResult result)
+	{
+		return result != null && !result.Ok && result.ErrorKey == "net.timeout";
 	}
 
 	/// <summary>Client: "+ Run" / "- Run" are validated and applied by the host; the result comes back later.</summary>
 	private void ChangeRunOnHost(int id, bool add, UndoEntry entry, UndoStep step)
 	{
-		if (_runSteps.ContainsKey(id))
-		{
-			// The host would refuse it anyway; do not lose track of the operation still waiting.
-			Notice(step, CMText.Get("run.pending", CardLabel(id)), failure: true);
-			Finished(entry, step, ok: false);
-			return;
-		}
 		OperationLog.PendingIds.Add(id);
 		_runSteps[id] = new RunStep(entry, step, add);
 		bool sent = CardsNet.Send(new CardsRequest
@@ -1863,7 +1953,7 @@ public class CardsModal : MonoBehaviour
 				Notice(step, OperationLog.Summary, !result.Ok);
 				if (!result.Ok)
 				{
-					Finished(entry, step, ok: false);
+					Finished(entry, step, ok: false, IsTimeout(result));
 				}
 				_nextActiveRead = 0f;
 				RefreshState();
@@ -1874,7 +1964,7 @@ public class CardsModal : MonoBehaviour
 			OperationLog.PendingIds.Remove(id);
 			_runSteps.Remove(id);
 			Notice(step, CMText.Get("net.unavailable"), failure: true);
-			Finished(entry, step, ok: false);
+			Finished(entry, step, ok: false, transient: true);
 		}
 		RefreshState();
 	}
@@ -1888,12 +1978,17 @@ public class CardsModal : MonoBehaviour
 			_runSteps.Remove(id);
 		}
 		UndoStep step = tracked ? run.Step : UndoStep.Do;
+		if (success && tracked && run.Add && UndoEntry.MentionsDelivery(message))
+		{
+			// "+ Run" (or its redo) posted parcels at the door: they stay if it is undone.
+			run.Entry.Delivered = true;
+		}
 		if (IsOpen || tracked)
 		{
 			string text = ResultTextPager.FirstLine(message);
-			if (success && tracked && run.Step == UndoStep.Undo && !run.Add)
+			if (success && tracked && run.Step == UndoStep.Undo && !run.Add && run.Entry.Delivered)
 			{
-				// Undoing "+ Run" takes the card out like "- Run": appliances it delivered stay.
+				// Undoing "+ Run" takes the card out like "- Run": the appliances it delivered stay.
 				text += CMText.Get("undo.run.parcels");
 			}
 			Notice(step, text, !success);
@@ -2555,7 +2650,10 @@ public class CardsModal : MonoBehaviour
 	{
 		_history.Clear();
 		_runSteps.Clear();
+		_inFlight.Clear();
 	}
+
+	internal bool TestOperationRunning => OperationRunning();
 
 	/// <summary>"Enable all" / "Disable all" for the cards shown, both clicks at once.</summary>
 	internal void TestBatch(bool value)

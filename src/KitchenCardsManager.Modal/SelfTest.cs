@@ -1312,8 +1312,7 @@ internal sealed class SelfTest : MonoBehaviour
 			modal.TestSetMode(mode);
 		}
 		Check("undo.mode.restored", Main.PrefManager.Get<int>("Mode") == mode);
-		// The search box is focused when the window opens: empty it has nothing to undo, so the keys undo
-		// cards; with text in it, Ctrl+Z belongs to the text field.
+		// The search box (a legacy InputField without undo) never takes Ctrl+Z / Ctrl+Y away from the window.
 		modal.TestFocusSearch("zz");
 		yield return Frames(3);
 		bool blockedWithText = modal.TestUndoKeysBlocked;
@@ -1323,7 +1322,7 @@ internal sealed class SelfTest : MonoBehaviour
 		modal.TestFocusSearch(null);
 		yield return Frames(2);
 		bool blockedNoFocus = modal.TestUndoKeysBlocked;
-		Check("undo.keys.textfield", blockedWithText && !blockedEmpty && !blockedNoFocus, "search with text: " + blockedWithText + ", empty: " + blockedEmpty + ", not focused: " + blockedNoFocus);
+		Check("undo.keys.search", !blockedWithText && !blockedEmpty && !blockedNoFocus, "blocked with search text: " + blockedWithText + ", empty: " + blockedEmpty + ", not focused: " + blockedNoFocus);
 		modal.TestSetSearch("");
 		Run("undo.run.irreversible", delegate
 		{
@@ -1407,6 +1406,29 @@ internal sealed class SelfTest : MonoBehaviour
 		}
 		Main.BumpSettingsRevision();
 		Check("undo.batch.restored", states.All((KeyValuePair<int, bool> p) => UnlockHelpers.TryGetUnlock(p.Key, out var u) && UnlockHelpers.GetEnabledState(u) == p.Value));
+		// Enable all / Disable all that changes a single card still says it was the batch action.
+		Run("undo.batch.single-notice", delegate
+		{
+			List<Unlock> others = shown.Where((int id) => id != first.ID).Select((int id) => UnlockHelpers.TryGetUnlock(id, out var u) ? u : null).Where((Unlock u) => u != null).ToList();
+			CardPreferenceBatch.Set(others, autoAdd: false, target);
+			CardPreferenceBatch.Set(new Unlock[1] { first }, autoAdd: false, !target);
+			Main.BumpSettingsRevision();
+			modal.TestBatch(target);
+			string doNotice = modal.NoticeText;
+			Assert(doNotice == CMText.Get("batch.done", CMText.Get(target ? "batch.enable" : "batch.disable"), 1), "batch of one card: notice '" + doNotice + "'");
+			modal.TestUndo();
+			string undoNotice = modal.NoticeText;
+			Assert(undoNotice == CMText.Get("undo.done", CMText.Get("undo.cards", CMText.Get("availability"), 1, CMText.Get(target ? "off" : "on"))), "undo of a batch of one card: notice '" + undoNotice + "'");
+			return doNotice + " / " + undoNotice;
+		});
+		foreach (KeyValuePair<int, bool> pair in states)
+		{
+			if (UnlockHelpers.TryGetUnlock(pair.Key, out var unlock) && UnlockHelpers.GetEnabledState(unlock) != pair.Value)
+			{
+				CardPreferenceBatch.Set(new Unlock[1] { unlock }, autoAdd: false, pair.Value);
+			}
+		}
+		Main.BumpSettingsRevision();
 		modal.TestSetSearch("");
 	}
 
@@ -1429,7 +1451,13 @@ internal sealed class SelfTest : MonoBehaviour
 		try
 		{
 			modal.TestClick(card.ID);
+			// Ctrl+Z before the host answered: waits instead of undoing an older operation.
+			bool running = modal.TestOperationRunning;
+			modal.TestUndo();
+			string busyNotice = modal.NoticeText;
+			Check("undo.busy", !running || (busyNotice == CMText.Get("undo.busy") && modal.RedoCount == 0), "running=" + running + " notice '" + busyNotice + "'");
 			yield return WaitFor(() => modal.UndoCount == 1, 10f);
+			Check("undo.busy.released", !modal.TestOperationRunning, "operation still marked as running after the reply");
 			bool applied = UnlockHelpers.GetEnabledState(card) == !before && modal.UndoCount == 1;
 			modal.TestUndo();
 			yield return WaitFor(() => modal.RedoCount == 1, 10f);
@@ -1473,6 +1501,7 @@ internal sealed class SelfTest : MonoBehaviour
 		modal.TestChangeRun(id);
 		yield return WaitFor(() => modal.UndoCount == 1 && !CardsNet.IsPending(id), 30f);
 		bool added = CardCatalog.ReadActiveIds().Contains(id);
+		bool delivered = UndoEntry.MentionsDelivery(modal.NoticeText);
 		Check("undo.run.add", added && modal.UndoCount == 1, card.Name + " (" + id + "): " + modal.NoticeText);
 		if (!added)
 		{
@@ -1483,7 +1512,7 @@ internal sealed class SelfTest : MonoBehaviour
 		yield return WaitFor(() => modal.RedoCount == 1 && !CardsNet.IsPending(id), 30f);
 		bool removed = !CardCatalog.ReadActiveIds().Contains(id);
 		string notice = modal.NoticeText;
-		Check("undo.run.undo", removed && modal.RedoCount == 1 && notice.StartsWith(CMText.Get("undo.done", ""), StringComparison.Ordinal) && notice.Contains(CMText.Get("undo.run.parcels")), "notice '" + notice + "'");
+		Check("undo.run.undo", removed && modal.RedoCount == 1 && notice.StartsWith(CMText.Get("undo.done", ""), StringComparison.Ordinal) && notice.Contains(CMText.Get("undo.run.parcels")) == delivered, "delivered=" + delivered + " notice '" + notice + "'");
 		if (!removed)
 		{
 			yield break;
@@ -1495,9 +1524,20 @@ internal sealed class SelfTest : MonoBehaviour
 		Check("undo.run.redo", readded && modal.UndoCount == 1, "notice '" + modal.NoticeText + "'");
 		if (readded)
 		{
+			// Someone else takes the card out first (another player's "- Run"): Ctrl+Z finds it already
+			// out and counts as done instead of failing again and again on top of the stack.
 			yield return Seconds(1f);
+			CardsManagerController.RemoveProgressionUnlock(id, out var _);
+			yield return WaitFor(() => !CardCatalog.ReadActiveIds().Contains(id) && !CardsNet.IsPending(id), 30f);
+			bool removedElsewhere = !CardCatalog.ReadActiveIds().Contains(id);
 			modal.TestUndo();
-			yield return WaitFor(() => modal.RedoCount == 1 && !CardsNet.IsPending(id), 30f);
+			yield return WaitFor(() => modal.RedoCount == 1, 5f);
+			Check("undo.run.already", removedElsewhere && modal.RedoCount == 1 && modal.UndoCount == 0 && !modal.TestOperationRunning && modal.NoticeText.StartsWith(CMText.Get("undo.done", ""), StringComparison.Ordinal), "removed elsewhere=" + removedElsewhere + " stacks " + modal.UndoCount + "/" + modal.RedoCount + " notice '" + modal.NoticeText + "'");
+			if (CardCatalog.ReadActiveIds().Contains(id))
+			{
+				modal.TestUndo();
+				yield return WaitFor(() => modal.RedoCount == 1 && !CardsNet.IsPending(id), 30f);
+			}
 		}
 		Check("undo.run.restored", !CardCatalog.ReadActiveIds().Contains(id), "card still in the run");
 		modal.TestClearUndo();

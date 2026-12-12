@@ -63,6 +63,18 @@ internal sealed class UndoEntry
 
 	internal int RunEpoch;
 
+	/// <summary>Order of the player's clicks: results that arrive late (host reply, queued "+ Run") still take their place.</summary>
+	internal long Seq;
+
+	/// <summary>Redo generation when the entry was taken: an undo finishing after a newer operation cannot be redone.</summary>
+	internal int RedoGeneration;
+
+	/// <summary>Made by Enable all / Disable all (the notice says so even when only one card changed).</summary>
+	internal bool Batch;
+
+	/// <summary>"+ Run" only: parcels were posted at the door when the card was added (they stay when it is undone).</summary>
+	internal bool Delivered;
+
 	internal UndoEntry Inverse()
 	{
 		UndoEntry inverse = new UndoEntry
@@ -72,7 +84,11 @@ internal sealed class UndoEntry
 			Mode = PreviousMode,
 			PreviousMode = Mode,
 			Epoch = Epoch,
-			RunEpoch = RunEpoch
+			RunEpoch = RunEpoch,
+			Seq = Seq,
+			RedoGeneration = RedoGeneration,
+			Batch = Batch,
+			Delivered = Delivered
 		};
 		inverse.Ids.AddRange(Ids);
 		return inverse;
@@ -109,6 +125,36 @@ internal sealed class UndoEntry
 		return ids;
 	}
 
+	/// <summary>
+	/// The state the entry sets is already there (e.g. undoing "+ Run" of a card another player has already
+	/// taken out): applying it again would only fail, so the step counts as done. Null = state unknown.
+	/// </summary>
+	internal static bool AlreadyApplied(UndoEntry op, bool? current)
+	{
+		return op != null && op.Kind != UndoKind.Mode && current.HasValue && current.Value == op.Value;
+	}
+
+	/// <summary>Marker the "+ Run" completion text carries when parcels were posted at the door (both languages).</summary>
+	internal const string DeliveredMarkerEn = " · delivered to the front door: ";
+
+	internal const string DeliveredMarkerZh = " · 已送到门口：";
+
+	/// <summary>The completion text of a "+ Run" says parcels were posted (host and client see the same text).</summary>
+	internal static bool MentionsDelivery(string message)
+	{
+		return !string.IsNullOrEmpty(message) && (message.Contains(DeliveredMarkerEn) || message.Contains(DeliveredMarkerZh));
+	}
+
+	/// <summary>
+	/// A failed undo / redo: only a failure that passes by itself (no reply from the host, the request could
+	/// not be sent, another operation on the card still running) keeps the entry for another try. Anything
+	/// else (the game refuses, the card is gone…) drops it, so one entry can never block the stack.
+	/// </summary>
+	internal static bool KeepAfterFailure(UndoStep step, bool transient, bool cannotEverApply)
+	{
+		return step != UndoStep.Do && transient && !cannotEverApply;
+	}
+
 	/// <summary>Ctrl+Z = undo; Ctrl+Y and Ctrl+Shift+Z = redo. Alt (AltGr) combinations are ignored.</summary>
 	internal static UndoKey ReadKey(bool ctrl, bool shift, bool alt, bool zDown, bool yDown)
 	{
@@ -128,7 +174,9 @@ internal sealed class UndoEntry
 /// Bounded undo / redo stacks of one player (each player keeps their own: clients included, their entries
 /// are applied through the host request channel like their clicks). A new operation clears the redo
 /// stack. An entry is taken off its stack while it is being applied (results can arrive later from the
-/// host or the restaurant); on success it is put on the other stack, on failure it is dropped. Pure.
+/// host or the restaurant); on success it is put on the other stack; on failure it is dropped, or put back
+/// when the failure is transient. Entries keep the order of the clicks that made them (<see cref="UndoEntry.Seq" />),
+/// whatever order their results arrive in. Pure.
 /// </summary>
 internal sealed class UndoHistory
 {
@@ -143,6 +191,10 @@ internal sealed class UndoHistory
 	private int _epoch;
 
 	private int _runEpoch;
+
+	private long _seq;
+
+	private int _redoGeneration;
 
 	internal UndoHistory(int capacity = DefaultCapacity)
 	{
@@ -167,7 +219,8 @@ internal sealed class UndoHistory
 	{
 		UndoEntry entry = new UndoEntry
 		{
-			Kind = kind
+			Kind = kind,
+			Seq = ++_seq
 		};
 		Stamp(entry);
 		return entry;
@@ -184,7 +237,8 @@ internal sealed class UndoHistory
 			return false;
 		}
 		_redo.Clear();
-		Add(_undo, entry);
+		_redoGeneration++;
+		Insert(_undo, entry);
 		return true;
 	}
 
@@ -198,10 +252,13 @@ internal sealed class UndoHistory
 		return Take(_redo, out entry);
 	}
 
-	/// <summary>The undo of a taken entry succeeded: it can be redone.</summary>
+	/// <summary>
+	/// The undo of a taken entry succeeded: it can be redone, unless a newer operation was recorded while
+	/// it was running (a new operation clears redo).
+	/// </summary>
 	internal bool CompleteUndo(UndoEntry entry)
 	{
-		if (!Current(entry))
+		if (!Current(entry) || entry.RedoGeneration != _redoGeneration)
 		{
 			return false;
 		}
@@ -216,13 +273,14 @@ internal sealed class UndoHistory
 		{
 			return false;
 		}
-		Add(_undo, entry);
+		Insert(_undo, entry);
 		return true;
 	}
 
 	/// <summary>
-	/// Applying a taken entry failed for a reason that may pass (host busy, restaurant loading, dependent
-	/// cards…): it goes back where it came from, so Ctrl+Z / Ctrl+Y can try again.
+	/// Applying a taken entry failed for a reason that passes (<see cref="UndoEntry.KeepAfterFailure" />):
+	/// it goes back to its place (under any newer operation), so Ctrl+Z / Ctrl+Y can try again. A redo
+	/// entry is not put back once a newer operation cleared the redo stack.
 	/// </summary>
 	internal bool Restore(UndoEntry entry, UndoStep step)
 	{
@@ -230,7 +288,16 @@ internal sealed class UndoHistory
 		{
 			return false;
 		}
-		Add((step == UndoStep.Undo) ? _undo : _redo, entry);
+		if (step == UndoStep.Undo)
+		{
+			Insert(_undo, entry);
+			return true;
+		}
+		if (entry.RedoGeneration != _redoGeneration)
+		{
+			return false;
+		}
+		Add(_redo, entry);
 		return true;
 	}
 
@@ -271,12 +338,30 @@ internal sealed class UndoHistory
 		entry = stack[stack.Count - 1];
 		stack.RemoveAt(stack.Count - 1);
 		Stamp(entry);
+		entry.RedoGeneration = _redoGeneration;
 		return true;
 	}
 
 	private void Add(List<UndoEntry> stack, UndoEntry entry)
 	{
 		stack.Add(entry);
+		Trim(stack);
+	}
+
+	/// <summary>Into the undo stack in click order: an older operation finishing late goes under newer ones.</summary>
+	private void Insert(List<UndoEntry> stack, UndoEntry entry)
+	{
+		int index = stack.Count;
+		while (index > 0 && stack[index - 1].Seq > entry.Seq)
+		{
+			index--;
+		}
+		stack.Insert(index, entry);
+		Trim(stack);
+	}
+
+	private void Trim(List<UndoEntry> stack)
+	{
 		if (stack.Count > _capacity)
 		{
 			stack.RemoveRange(0, stack.Count - _capacity);

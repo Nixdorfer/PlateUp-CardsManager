@@ -469,5 +469,69 @@ internal static class Program
 		stale.Value = true;
 		scoped.Clear();
 		Check(scoped.UndoCount == 0 && scoped.RedoCount == 0 && !scoped.Push(stale), "clear (settings now belong to another host) forgets everything, late results too");
+
+		// Failures: only transient ones keep the entry, so one refused entry never blocks the stack.
+		Check(UndoEntry.KeepAfterFailure(UndoStep.Undo, true, false) && UndoEntry.KeepAfterFailure(UndoStep.Redo, true, false), "timeout / not sent: kept for another try");
+		Check(!UndoEntry.KeepAfterFailure(UndoStep.Undo, false, false) && !UndoEntry.KeepAfterFailure(UndoStep.Redo, false, false), "refused by the game (not in run, dependants, attached...): dropped");
+		Check(!UndoEntry.KeepAfterFailure(UndoStep.Undo, true, true) && !UndoEntry.KeepAfterFailure(UndoStep.Do, true, false), "never applicable / plain click: not kept");
+		UndoHistory blocked = new UndoHistory();
+		UndoEntry below = blocked.Create(UndoKind.Enable);
+		below.Ids.Add(1);
+		below.Value = true;
+		UndoEntry refused = blocked.Create(UndoKind.Run);
+		refused.Ids.Add(2);
+		refused.Value = true;
+		blocked.Push(below);
+		blocked.Push(refused);
+		blocked.TryTakeUndo(out UndoEntry r1);
+		if (UndoEntry.KeepAfterFailure(UndoStep.Undo, false, false))
+		{
+			blocked.Restore(r1, UndoStep.Undo);
+		}
+		Check(blocked.PeekUndo == below, "after a refused undo the next Ctrl+Z reaches the entry below");
+
+		// Target already reached (another player did it): counts as done.
+		UndoEntry addX = new UndoEntry { Kind = UndoKind.Run, Value = true };
+		addX.Ids.Add(7);
+		Check(UndoEntry.AlreadyApplied(addX.Inverse(), false) && !UndoEntry.AlreadyApplied(addX.Inverse(), true) && !UndoEntry.AlreadyApplied(addX.Inverse(), null), "undo of + Run when the card is already out: done; unknown state: try");
+		Check(UndoEntry.AlreadyApplied(addX, true) && !UndoEntry.AlreadyApplied(new UndoEntry { Kind = UndoKind.Mode }, true), "redo of + Run when already in: done; mode never short-cut");
+
+		// Results arriving late keep the click order; a new operation during an undo clears its redo.
+		UndoHistory order = new UndoHistory();
+		UndoEntry a1 = order.Create(UndoKind.Run);
+		a1.Ids.Add(1);
+		a1.Value = true;
+		UndoEntry a2 = order.Create(UndoKind.Enable);
+		a2.Ids.Add(2);
+		a2.Value = true;
+		order.Push(a2);
+		order.Push(a1);
+		Check(order.PeekUndo == a2, "a + Run finishing after a later click goes under it");
+		order.TryTakeUndo(out UndoEntry u2);
+		UndoEntry a3 = order.Create(UndoKind.Favourite);
+		a3.Ids.Add(3);
+		a3.Value = true;
+		order.Push(a3);
+		Check(!order.CompleteUndo(u2) && order.RedoCount == 0, "undo finishing after a new operation cannot be redone (new operation clears redo)");
+		order.TryTakeUndo(out UndoEntry u3);
+		UndoEntry a4 = order.Create(UndoKind.Favourite);
+		a4.Ids.Add(4);
+		a4.Value = true;
+		order.Push(a4);
+		Check(order.Restore(u3, UndoStep.Undo) && order.PeekUndo == a4 && order.UndoCount == 3, "a failed undo goes back under newer operations");
+		order.TryTakeUndo(out UndoEntry u4);
+		order.CompleteUndo(u4);
+		order.TryTakeRedo(out UndoEntry r4);
+		UndoEntry a5 = order.Create(UndoKind.Favourite);
+		a5.Ids.Add(5);
+		a5.Value = true;
+		order.Push(a5);
+		Check(!order.Restore(r4, UndoStep.Redo) && order.RedoCount == 0, "a failed redo is not put back once a new operation cleared redo");
+
+		// Batch flag survives the inverse (notice says "Enable all" even for one card); delivery marker.
+		UndoEntry batch = new UndoEntry { Kind = UndoKind.Enable, Batch = true, Value = true };
+		batch.Ids.Add(1);
+		Check(batch.Inverse().Batch && !batch.Inverse().Value, "batch flag kept by the inverse");
+		Check(UndoEntry.MentionsDelivery("Added Burgers" + UndoEntry.DeliveredMarkerEn + "Hob") && UndoEntry.MentionsDelivery("已添加：汉堡" + UndoEntry.DeliveredMarkerZh + "灶台") && !UndoEntry.MentionsDelivery("Added Sharp Cutlery") && !UndoEntry.MentionsDelivery(null), "delivery marker detected in both languages only when parcels were posted");
 	}
 }

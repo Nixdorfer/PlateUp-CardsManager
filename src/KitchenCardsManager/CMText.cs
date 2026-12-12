@@ -149,9 +149,12 @@ internal static class CMText
 		["undo.none"] = new Translation("Nothing to undo", "没有可撤销的操作"),
 		["redo.none"] = new Translation("Nothing to redo", "没有可重做的操作"),
 		["undo.dropped"] = new Translation(" — removed from the undo history", " — 已从撤销记录中移除"),
-		["undo.cards"] = new Translation("{0}: {1} cards · {2}", "{0}：{1} 张 · {2}"),
+		["undo.cards"] = new Translation("{0}: {1} card(s) · {2}", "{0}：{1} 张 · {2}"),
 		["run.pending"] = new Translation("An operation is already pending for {0}", "此卡片已有操作等待完成：{0}"),
-		["undo.run.parcels"] = new Translation(" (delivered appliances stay)", "（已送达的家具保留）")
+		["undo.run.parcels"] = new Translation(" (delivered appliances stay)", "（已送达的家具保留）"),
+		["undo.busy"] = new Translation("Wait for the previous operation to finish", "请等待上一个操作完成"),
+		["undo.run.already.in"] = new Translation("{0} is already in this run", "{0} 已在本局中"),
+		["undo.run.already.out"] = new Translation("{0} is no longer in this run", "{0} 已不在本局中")
 	};
 
 	private static readonly HashSet<string> MissingKeys = new HashSet<string>(StringComparer.Ordinal);
