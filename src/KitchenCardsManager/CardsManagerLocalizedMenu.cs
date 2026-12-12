@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using Kitchen;
 using Kitchen.Modules;
 using KitchenCardsManager.Helpers;
-using KitchenCardsManager.Patches;
 using KitchenLib;
 using TMPro;
 using UnityEngine;
@@ -32,7 +31,7 @@ internal abstract class CardsManagerLocalizedMenu : KLMenu<MenuAction>
 		if (LanguageRevision != CMText.Revision)
 		{
 			UnlockHelpers.InvalidateCatalog();
-			CardScrollerElement_Patch.InvalidateViews();
+			Main.BumpSettingsRevision();
 			RedrawQueued = true;
 		}
 		if (RedrawQueued)

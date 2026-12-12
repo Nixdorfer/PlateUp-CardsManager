@@ -1,8 +1,8 @@
 # PlateUp-CardsManager
 
-A work-in-progress improved version of **Cards Manager** for PlateUp!: a modal card browser (search, sidebar categories, card grid) and localisation that follows the game language.
+An improved version of **Cards Manager** for PlateUp!: a mouse-driven cards window (search, sidebar categories, card grid, F7) and localisation that follows the game language.
 
-**Cards Manager** 的改进版（开发中）：带搜索、分类侧栏和卡片网格的浏览窗口，界面语言跟随游戏。
+**Cards Manager** 的改进版：用鼠标操作的卡片窗口（搜索、分类侧栏、卡片网格、F7），界面语言跟随游戏。
 
 | | |
 |---|---|
@@ -14,11 +14,28 @@ A work-in-progress improved version of **Cards Manager** for PlateUp!: a modal c
 
 ## Changes compared to the original / 相比原作的更新
 
-| Area / 方面 | Status / 状态 |
+| Area / 方面 | Change / 更新 |
 |---|---|
-| Baseline / 基线 | Decompile of Cards Manager Fix; the optional CodelessModInterop lookup now uses reflection so it builds without that library / Cards Manager Fix 的反编译；可选库 CodelessModInterop 改为反射调用，没有它也能编译 |
-| Language / 语言 | Base already has a manual English / 简体中文 option. Planned: follow the game language automatically, incl. Traditional Chinese / 基线已有手动的英文/简体中文选项。计划：自动跟随游戏语言（含繁体） |
-| Modal browser: Enabled, All, Favourites, Main, Side… / 弹窗浏览器：已启用、全部、收藏、主食、配菜… | Planned / 计划中 |
+| Baseline / 基线 | Decompile of Cards Manager Fix; the optional CodelessModInterop lookup uses reflection so it builds without that library / Cards Manager Fix 的反编译；可选库 CodelessModInterop 改为反射调用，没有它也能编译 |
+| Language / 语言 | The UI follows the game language automatically (Simplified **and** Traditional Chinese use the Chinese text); the manual "Language" option is gone. Remaining hard-coded strings (menu names, version label…) are translated. Card names and descriptions come from the game's own localisation / 界面语言自动跟随游戏（简体和**繁体**中文都显示中文），去掉了手动"界面语言"选项；补齐了写死的字符串（菜单名、版本标签等）。卡片名称和描述使用游戏自带的翻译 |
+| Cards window / 卡片窗口 | The 3D card scroller (keyboard / gamepad only) is replaced by a mouse-driven window: header with mode switch (Vanilla / Blacklist / Whitelist), search (name in the game language or English, description, ID), "Enable all" / "Disable all" for the cards shown (click twice to confirm); sidebar with categories; grid of cards / 原来只能用键盘手柄操作的 3D 卡片滚动菜单换成了鼠标操作的窗口：顶栏有模式切换（原版/黑名单/白名单）、搜索（当前语言或英文名称、描述、ID）、对当前显示的卡片"全部启用 / 全部禁用"（点两次确认）；左侧分类；右侧卡片网格 |
+| Categories / 分类 | Enabled · All · ★ Favourites · In this run (in a restaurant) · Auto-add · Disabled · Dishes: Mains (incl. base dishes), Sides, Starters, Desserts, Extras · Cards: Customers, Effects, Themes, Franchise, Heat / Chill, Halloween, Setting cards · Mods: one entry per mod and per page registered with `CardsManagerUtil.RegisterUnlock`. Empty categories are hidden / 已启用 · 全部 · ★ 收藏 · 本局卡片（餐厅内）· 自动添加 · 已禁用 · 菜品：主菜（含基础菜品）、配菜、前菜、甜点、配料 · 卡片：顾客、效果、主题、连锁店、热力 / 清凉、万圣节、场景卡 · 模组：每个模组及每个通过 `CardsManagerUtil.RegisterUnlock` 注册的页面一项。空分类自动隐藏 |
+| Card cells / 卡片格 | Picture (dish icon, or the game's card face), name, enabled √ / disabled ×, ★ favourite, "In this run" ribbon. Click = enable / disable; ☆ or right-click = favourite; "+ Auto" = auto-add (green ready / yellow missing prerequisite / red blocked); "+ Run" / "- Run" = add to / remove from the current restaurant (host only, same validation as before). Hover shows description, requires, blocked by, auto-add status, source / 图片（菜品图标或游戏卡面）、名称、启用 √ / 禁用 ×、★ 收藏、"本局"标记。点击 = 启用/禁用；☆ 或右键 = 收藏；"+ 自动" = 自动添加（绿：就绪，黄：缺前置，红：冲突）；"+ 本局 / - 本局" = 加入 / 移出当前餐厅（仅房主，校验逻辑不变）。悬停显示描述、前置卡、冲突卡、自动添加状态、来源 |
+| Opening / 打开方式 | **F7** anywhere; Options → PreferenceSystem → Cards Manager → Settings → "Open Cards Window"; in a restaurant the pause menu's "Active Cards" opens the window on "In this run". Esc / F7 / × closes. While open, game input is blocked / 任何时候按 **F7**；选项 → PreferenceSystem → 卡片管理器 → 设置 → "打开卡片窗口"；餐厅里暂停菜单的"Active Cards"直接打开"本局卡片"。Esc / F7 / × 关闭。窗口打开时游戏不接收输入 |
+| Settings menu / 设置菜单 | Removed the language, hold-duration and dish-grouping options (they only applied to the old 3D browser). Mode, card rules, last operation details and reset are kept / 去掉了语言、长按时长和菜品分组选项（只用于旧 3D 菜单）；保留模式、卡片规则、上次操作详情和重置 |
+| Settings compatibility / 设置兼容 | Same preference keys as the original (`"<CardID>"` = enabled, `"<CardID>_AutoAdd"`, `Mode`…), so existing settings are kept. Favourites are stored in the new key `Favourites` / 偏好键与原作相同（`"<卡片ID>"` 启用、`"<卡片ID>_AutoAdd"`、`Mode` 等），已有设置不丢失。收藏存在新键 `Favourites` |
+| Mod detection / 模组识别 | Cards added through KitchenLib are now recognised as modded (before, only CodelessModInterop was checked), which also makes the "Vanilla only / Modded only" card-source rule work for them / 通过 KitchenLib 添加的卡片现在会被识别为模组卡（原来只检查 CodelessModInterop），"仅原版 / 仅模组"卡片来源规则也因此对它们生效 |
+| For other mods / 供其他模组 | `KitchenCardsManager.CardsModal.IsOpen` (public static bool) is true while the window is open, e.g. to ignore the mouse wheel for camera zoom. `CardsManagerUtil.RegisterUnlock` / `AddProgressionUnlockToRun` / `RemoveProgressionUnlockFromRun` are unchanged / 窗口打开时 `KitchenCardsManager.CardsModal.IsOpen`（public static bool）为 true，可用于在滚轮缩放镜头时忽略滚轮。`CardsManagerUtil.RegisterUnlock` 等公开接口不变 |
+| Multiplayer / 多人 | Unchanged: enabled / disabled lists are per machine and only the host's matter; only the host can add / remove cards. The window says so for clients. All players should use the same version / 与原作相同：启用/禁用列表保存在各自电脑上，只有房主的设置影响抽卡；只有房主能加卡/删卡，客户端窗口会提示。所有玩家应使用同一版本 |
+
+## Self-test / 自检
+
+Start the game with `--cardsmgr-selftest` (windowed). Once card data is loaded (HQ is enough; inside a restaurant the "In this run" check also runs) the mod drives the window by itself and writes
+`D:/Proj/PlateUp/_test/CardsManager/result.txt` (one PASS / FAIL / SKIP line per check, ending with `SELFTEST DONE`) plus offscreen screenshots (`modal_en.png`, `modal_zh.png`, `modal_zh_mains.png`, `dish_icon_sample.png`, `card_face_sample.png`). All changed settings are restored. Without the argument nothing of this runs.
+
+以 `--cardsmgr-selftest` 参数（窗口模式）启动游戏。卡片数据加载后（在 HQ 即可；在餐厅里会额外检查"本局卡片"）模组会自动操作窗口，把结果写入上面的 `result.txt`（每项一行 PASS / FAIL / SKIP，最后一行 `SELFTEST DONE`），并离屏截图。修改过的设置都会还原。不带参数时完全不运行。
+
+Offline checks of the pure helpers / 纯函数离线测试: `dotnet run -c Release --project tests/CardRules.Tests`
 
 ## Build / 编译
 

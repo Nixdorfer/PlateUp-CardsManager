@@ -4,7 +4,6 @@ using System.Reflection;
 using Kitchen;
 using KitchenCardsManager.Customs;
 using KitchenCardsManager.Helpers;
-using KitchenCardsManager.Patches;
 using KitchenData;
 using KitchenLib;
 using KitchenLib.Event;
@@ -21,7 +20,7 @@ internal class Main : BaseMod
 
 	private const string MOD_NAME = "Cards Manager";
 
-	internal const string MOD_VERSION = "1.5.5.1";
+	internal const string MOD_VERSION = "2.0.0";
 
 	private const string MOD_AUTHOR = "IcedMilo";
 
@@ -55,7 +54,14 @@ internal class Main : BaseMod
 
 	internal const string DISH_CARDS_GROUPING_ID = "dishCardsGrouping";
 
+	/// <summary>Legacy manual language preference. Still registered so old preference files load, but ignored: the UI follows the game language.</summary>
 	internal const string CARDS_MANAGER_LANGUAGE = "Language";
+
+	/// <summary>Comma-separated IDs of favourite cards (new in 2.0; the per-card keys "&lt;ID&gt;" and "&lt;ID&gt;_AutoAdd" are unchanged).</summary>
+	internal const string CARDS_MANAGER_FAVOURITES = "Favourites";
+
+	/// <summary>Increments whenever card preferences change, so cached presentation (auto-add states, the cards window) refreshes.</summary>
+	internal static int SettingsRevision { get; private set; }
 
 	internal static PreferenceSystemManager PrefManager;
 
@@ -77,7 +83,7 @@ internal class Main : BaseMod
 	internal static HashSet<int> StartingUnlocks { get; private set; } = new HashSet<int>();
 
 	public Main()
-		: base("com.icedmilo.cardmanagerfix", "Cards Manager", "IcedMilo", "1.5.5.1", ">=1.1.1", Assembly.GetExecutingAssembly())
+		: base("com.icedmilo.cardmanagerfix", "Cards Manager", "IcedMilo", "2.0.0", ">=1.1.1", Assembly.GetExecutingAssembly())
 	{
 	}
 
@@ -97,7 +103,9 @@ internal class Main : BaseMod
 
 	protected override void OnPostActivate(Mod mod)
 	{
-		LogWarning("com.icedmilo.cardmanagerfix v1.5.5.1-unofficial build in use!");
+		LogWarning("com.icedmilo.cardmanagerfix v2.0.0-unofficial build in use!");
+		CardsModal.EnsureCreated();
+		SelfTest.StartIfRequested();
 		AddGameDataObject<VariableParameterUnlockCard>();
 		AddGameDataObject<CardsManagerModularUnlockPack>();
 		AddGameDataObject<CardsManagerCompositeUnlockPack>();
@@ -148,7 +156,7 @@ internal class Main : BaseMod
 
 	private static void RegisterPreferences()
 	{
-		PrefManager = new PreferenceSystemManager("IcedMilo.PlateUp.CardsManager", "Cards Manager");
+		PrefManager = new PreferenceSystemManager("IcedMilo.PlateUp.CardsManager", CMText.Get("modal.title"));
 		PrefManager.AddProperty("Mode", 1).AddProperty("ResetMode", 0).AddProperty("CardGroupsEnabled", "ALL")
 			.AddProperty("CardDayInterval", -1)
 			.AddProperty("AddRemoveValidityCheck", initialValue: true)
@@ -156,9 +164,10 @@ internal class Main : BaseMod
 			.AddProperty("AddRemoveHoldDuration", 3f)
 			.AddProperty("AutoAddHoldDuration", 3f)
 			.AddProperty("dishCardsGrouping", 0)
-			.AddProperty("Language", "auto");
+			.AddProperty("Language", "auto")
+			.AddProperty("Favourites", string.Empty);
 		AddProperties();
-		PrefManager.AddSelfRegisteredSubmenu<CardsManagerSettingsMenu>("Settings / 设置");
+		PrefManager.AddSelfRegisteredSubmenu<CardsManagerSettingsMenu>(CMText.Get("settings"));
 		PrefManager.RegisterMenu(PreferenceSystemManager.MenuType.PauseMenu);
 		Type rootKey = typeof(PreferenceSystemManager).GetField("_topLevelTypeKey", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(PrefManager) as Type;
 		if (rootKey == null)
@@ -184,7 +193,12 @@ internal class Main : BaseMod
 	{
 		CMText.RefreshLanguage();
 		UnlockHelpers.InvalidateCatalog();
-		CardScrollerElement_Patch.InvalidateViews();
+		BumpSettingsRevision();
+	}
+
+	internal static void BumpSettingsRevision()
+	{
+		SettingsRevision++;
 	}
 
 	internal static void ResetCardSettings()

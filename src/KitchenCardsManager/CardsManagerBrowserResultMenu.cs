@@ -7,8 +7,6 @@ namespace KitchenCardsManager;
 
 internal sealed class CardsManagerBrowserResultMenu : CardsManagerLocalizedMenu
 {
-	private BrowserOptions Options;
-
 	private string SourceText;
 
 	private bool Failure;
@@ -24,8 +22,6 @@ internal sealed class CardsManagerBrowserResultMenu : CardsManagerLocalizedMenu
 
 	public override void Setup(int player_id)
 	{
-		Options = BrowserOptions.ForPlayer(player_id);
-		Options.ResultRequested = false;
 		SourceText = null;
 		Page = 0;
 		base.Setup(player_id);
@@ -33,7 +29,7 @@ internal sealed class CardsManagerBrowserResultMenu : CardsManagerLocalizedMenu
 
 	public override void Update()
 	{
-		if (Options != null && (SourceText != Options.ResultText || Failure != Options.ResultFailure))
+		if (SourceText != OperationLog.ResultText || Failure != OperationLog.ResultFailure)
 		{
 			QueueRedraw();
 		}
@@ -42,14 +38,13 @@ internal sealed class CardsManagerBrowserResultMenu : CardsManagerLocalizedMenu
 
 	protected override void BuildMenu()
 	{
-		Options.ResultRequested = false;
-		if (SourceText != Options.ResultText || Pages == null)
+		if (SourceText != OperationLog.ResultText || Pages == null)
 		{
-			SourceText = Options.ResultText;
+			SourceText = OperationLog.ResultText;
 			Pages = ResultTextPager.CreatePages(string.IsNullOrEmpty(SourceText) ? CMText.Choose("No operation has been recorded yet.", "暂无操作记录。") : SourceText);
 			Page = 0;
 		}
-		Failure = Options.ResultFailure;
+		Failure = OperationLog.ResultFailure;
 		AddLabel(Failure ? CMText.Choose("Operation not completed", "操作未完成") : CMText.Choose("Operation details", "操作详情"));
 		AddLabel(CMText.Choose("Page ", "第 ") + (Page + 1) + " / " + Pages.Count + CMText.Choose(string.Empty, " 页"));
 		InfoBoxElement infoBoxElement = New<InfoBoxElement>(add_to_module_list: false);

@@ -1,0 +1,1745 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Kitchen;
+using KitchenCardsManager.Helpers;
+using KitchenData;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+using Font = UnityEngine.Font;
+
+namespace KitchenCardsManager;
+
+/// <summary>
+/// The cards window (F7, the settings menu button, or the pause menu's "Active Cards").
+/// Header: mode switch (Vanilla / Blacklist / Whitelist), search, batch enable / disable for the
+/// cards currently shown, close. Left: categories. Right: a grid of cards with picture, name and
+/// state badges. Click a card to enable / disable it; the star or right-click marks a favourite;
+/// "Auto" toggles auto-add; "+ Run" / "- Run" add or remove the card in the current restaurant
+/// (host only). Hovering a card shows its details.
+/// </summary>
+public class CardsModal : MonoBehaviour
+{
+	private sealed class Cell
+	{
+		public CardEntry Entry;
+
+		public GameObject Root;
+
+		public Image Background;
+
+		public Image Swatch;
+
+		public Color SwatchColour;
+
+		public Text SwatchText;
+
+		public RawImage Picture;
+
+		public RectTransform PictureRect;
+
+		public bool IsCardFace;
+
+		public Text Name;
+
+		public Image StateBg;
+
+		public Text StateText;
+
+		public Text Star;
+
+		public GameObject RunRibbon;
+
+		public Image AutoBg;
+
+		public Text AutoText;
+
+		public Button RunButton;
+
+		public Image RunBg;
+
+		public Text RunText;
+
+		public bool PictureDone;
+
+		public bool Visible;
+	}
+
+	private sealed class Category
+	{
+		public string Key;
+
+		public string Label;
+
+		public bool Heading;
+
+		public bool AlwaysVisible;
+
+		public Func<CardEntry, bool> Match;
+
+		public Button Button;
+
+		public Image Background;
+
+		public Text Text;
+
+		public int Count;
+	}
+
+	/// <summary>Forwards pointer events of a card cell (hover for details, right-click for favourite).</summary>
+	private sealed class CellPointer : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerClickHandler
+	{
+		public Action Enter;
+
+		public Action Exit;
+
+		public Action RightClick;
+
+		public void OnPointerEnter(PointerEventData eventData)
+		{
+			Enter?.Invoke();
+		}
+
+		public void OnPointerExit(PointerEventData eventData)
+		{
+			Exit?.Invoke();
+		}
+
+		public void OnPointerClick(PointerEventData eventData)
+		{
+			if (eventData.button == PointerEventData.InputButton.Right)
+			{
+				RightClick?.Invoke();
+			}
+		}
+	}
+
+	internal const string CategoryEnabled = "enabled";
+
+	internal const string CategoryAll = "all";
+
+	internal const string CategoryFavourites = "fav";
+
+	internal const string CategoryRun = "run";
+
+	internal const string CategoryAutoAdd = "autoadd";
+
+	internal const string CategoryDisabled = "disabled";
+
+	private const float Width = 1200f;
+
+	private const float Height = 680f;
+
+	private const float GridX = 232f;
+
+	private const float ContentY = 100f;
+
+	private const float ContentHeight = 540f;
+
+	private const float TooltipWidth = 340f;
+
+	private static readonly Color Panel = new Color(0.1f, 0.08f, 0.2f, 0.98f);
+
+	private static readonly Color Dark = new Color(0.05f, 0.04f, 0.11f, 0.98f);
+
+	private static readonly Color CellEnabled = new Color(0.12f, 0.3f, 0.58f, 1f);
+
+	private static readonly Color CellDisabled = new Color(0.22f, 0.2f, 0.26f, 1f);
+
+	private static readonly Color SideColour = new Color(0.12f, 0.3f, 0.58f, 1f);
+
+	private static readonly Color Lime = new Color(0.55f, 0.75f, 0.18f, 1f);
+
+	private static readonly Color Green = new Color(0.25f, 0.65f, 0.3f, 1f);
+
+	private static readonly Color Red = new Color(0.72f, 0.2f, 0.22f, 1f);
+
+	private static readonly Color Yellow = new Color(0.85f, 0.7f, 0.15f, 1f);
+
+	private static readonly Color Orange = new Color(0.86f, 0.5f, 0.16f, 1f);
+
+	private static readonly Color RunBlue = new Color(0.15f, 0.5f, 0.85f, 1f);
+
+	private static readonly Color Gold = new Color(1f, 0.82f, 0.25f, 1f);
+
+	private static readonly Color Muted = new Color(1f, 1f, 1f, 0.4f);
+
+	private static readonly Color ButtonGrey = new Color(0.3f, 0.3f, 0.38f, 1f);
+
+	private static CardsModal _instance;
+
+	private Font _font;
+
+	private GameObject _root;
+
+	private RectTransform _window;
+
+	private InputField _search;
+
+	private readonly Button[] _modeButtons = new Button[3];
+
+	private readonly Image[] _modeBackgrounds = new Image[3];
+
+	private readonly Text[] _modeTexts = new Text[3];
+
+	private Text _enableAllText;
+
+	private Text _disableAllText;
+
+	private Text _info;
+
+	private Text _status;
+
+	private ScrollRect _gridScroll;
+
+	private RectTransform _gridContent;
+
+	private RectTransform _sideContent;
+
+	private GameObject _tooltip;
+
+	private RectTransform _tooltipRect;
+
+	private RectTransform _tooltipEdge;
+
+	private Text _tooltipText;
+
+	private Cell _hovered;
+
+	private readonly List<Cell> _cells = new List<Cell>();
+
+	private readonly Dictionary<int, Cell> _cellById = new Dictionary<int, Cell>();
+
+	private readonly List<Category> _categories = new List<Category>();
+
+	private readonly Queue<Cell> _pictureQueue = new Queue<Cell>();
+
+	private HashSet<int> _active = new HashSet<int>();
+
+	private string _selected = CategoryAll;
+
+	private string _query = "";
+
+	private int _visibleCount;
+
+	private Locale _builtLocale;
+
+	private int _builtCatalogRevision = -1;
+
+	private string _builtCatalogSignature = "";
+
+	private int _badgeRevision = -1;
+
+	private int _operationRevision = -1;
+
+	private float _nextActiveRead;
+
+	private bool? _batchArmed;
+
+	private float _batchArmedUntil;
+
+	private string _notice = "";
+
+	private bool _noticeFailure;
+
+	private float _noticeUntil;
+
+	private bool _savedCursorVisible;
+
+	private CursorLockMode _savedCursorLock;
+
+	private bool _capturing;
+
+	/// <summary>
+	/// True while the cards window is open. Other mods can read this (for example to ignore the
+	/// mouse wheel for camera zoom while the window is scrolling).
+	/// </summary>
+	public static bool IsOpen { get; private set; }
+
+	internal static CardsModal Instance => _instance;
+
+	internal static void EnsureCreated()
+	{
+		if (_instance == null)
+		{
+			GameObject gameObject = new GameObject("Cards Manager Window");
+			UnityEngine.Object.DontDestroyOnLoad(gameObject);
+			_instance = gameObject.AddComponent<CardsModal>();
+			OperationLog.Initialise();
+		}
+	}
+
+	/// <summary>Opens the window, optionally on a category (e.g. <see cref="CategoryRun" />).</summary>
+	internal static void Open(string category)
+	{
+		EnsureCreated();
+		_instance.OpenWindow(category);
+	}
+
+	internal static void Close()
+	{
+		if (_instance != null)
+		{
+			_instance.CloseWindow();
+		}
+	}
+
+	internal static void Toggle()
+	{
+		if (IsOpen)
+		{
+			Close();
+		}
+		else
+		{
+			Open(null);
+		}
+	}
+
+	private void Awake()
+	{
+		CardsManagerController.OperationCompleted += OnOperationCompleted;
+	}
+
+	private void OnDestroy()
+	{
+		CardsManagerController.OperationCompleted -= OnOperationCompleted;
+		if (IsOpen)
+		{
+			IsOpen = false;
+			CardsInputBlocker.NotifyClosed();
+		}
+	}
+
+	private void Update()
+	{
+		try
+		{
+			CardsInputBlocker.Ensure();
+			if (Input.GetKeyDown(KeyCode.F7) && !OtherTextFieldFocused())
+			{
+				Toggle();
+			}
+			else if (IsOpen && Input.GetKeyDown(KeyCode.Escape))
+			{
+				CloseWindow();
+			}
+			if (!IsOpen)
+			{
+				return;
+			}
+			if (!_capturing)
+			{
+				Cursor.visible = true;
+				Cursor.lockState = CursorLockMode.None;
+			}
+			if (_builtLocale != Localisation.CurrentLocale)
+			{
+				RebuildForLanguage();
+			}
+			SyncCatalog(force: false);
+			if (Time.unscaledTime >= _nextActiveRead)
+			{
+				_nextActiveRead = Time.unscaledTime + 0.5f;
+				ReadActive();
+			}
+			if (_badgeRevision != Main.SettingsRevision || _operationRevision != OperationLog.Revision)
+			{
+				RefreshState();
+			}
+			if (_batchArmed.HasValue && Time.unscaledTime > _batchArmedUntil)
+			{
+				_batchArmed = null;
+				UpdateBatchLabels();
+			}
+			RenderPictures();
+			UpdateStatus();
+		}
+		catch (Exception ex)
+		{
+			Main.LogError("Cards window: " + ex);
+		}
+	}
+
+	private static bool OtherTextFieldFocused()
+	{
+		GameObject selected = EventSystem.current?.currentSelectedGameObject;
+		if (selected == null)
+		{
+			return false;
+		}
+		InputField field = selected.GetComponent<InputField>();
+		if (field != null && field.isFocused)
+		{
+			return _instance == null || _instance._root == null || !selected.transform.IsChildOf(_instance._root.transform);
+		}
+		return false;
+	}
+
+	private void OpenWindow(string category)
+	{
+		if (_root != null && _builtLocale != Localisation.CurrentLocale)
+		{
+			DestroyWindow();
+		}
+		if (_root == null)
+		{
+			BuildWindow();
+		}
+		SyncCatalog(force: false);
+		EnsureEventSystem();
+		CardPictures.Prepare();
+		if (!IsOpen)
+		{
+			_savedCursorVisible = Cursor.visible;
+			_savedCursorLock = Cursor.lockState;
+		}
+		Input.imeCompositionMode = IMECompositionMode.On;
+		IsOpen = true;
+		CardsInputBlocker.MoveToFront();
+		_root.SetActive(value: true);
+		if (!string.IsNullOrEmpty(category))
+		{
+			_search.text = "";
+			_selected = category;
+		}
+		ReadActive();
+		RefreshMode();
+		RefreshState();
+		Refresh(resetScroll: true);
+		_search.ActivateInputField();
+		EventSystem.current?.SetSelectedGameObject(_search.gameObject);
+	}
+
+	private void CloseWindow()
+	{
+		bool wasOpen = IsOpen || (_root != null && _root.activeSelf);
+		IsOpen = false;
+		if (!wasOpen)
+		{
+			return;
+		}
+		CardsInputBlocker.NotifyClosed();
+		HideTooltip();
+		_batchArmed = null;
+		if (_root != null)
+		{
+			GameObject selected = EventSystem.current?.currentSelectedGameObject;
+			if (selected != null && selected.transform.IsChildOf(_root.transform))
+			{
+				EventSystem.current.SetSelectedGameObject(null);
+			}
+			_root.SetActive(value: false);
+		}
+		Input.imeCompositionMode = IMECompositionMode.Auto;
+		Cursor.visible = _savedCursorVisible;
+		Cursor.lockState = _savedCursorLock;
+	}
+
+	private void DestroyWindow()
+	{
+		if (_root != null)
+		{
+			UnityEngine.Object.Destroy(_root);
+		}
+		_root = null;
+		_cells.Clear();
+		_cellById.Clear();
+		_categories.Clear();
+		_pictureQueue.Clear();
+		_hovered = null;
+		_builtCatalogRevision = -1;
+		_builtCatalogSignature = "";
+	}
+
+	private void RebuildForLanguage()
+	{
+		string query = ((_search != null) ? _search.text : "");
+		DestroyWindow();
+		BuildWindow();
+		SyncCatalog(force: true);
+		_root.SetActive(IsOpen);
+		_search.text = query;
+		RefreshMode();
+		RefreshState();
+		Refresh(resetScroll: true);
+	}
+
+	private static void EnsureEventSystem()
+	{
+		if (EventSystem.current == null)
+		{
+			GameObject gameObject = new GameObject("Cards Manager Events", typeof(EventSystem), typeof(StandaloneInputModule));
+			gameObject.GetComponent<EventSystem>().sendNavigationEvents = false;
+			UnityEngine.Object.DontDestroyOnLoad(gameObject);
+		}
+	}
+
+	/// <summary>An OS font that covers both Latin and CJK text, so card names never show as boxes.</summary>
+	private static Font LoadFont()
+	{
+		try
+		{
+			Font font = Font.CreateDynamicFontFromOSFont(new string[8] { "Microsoft YaHei UI", "Microsoft YaHei", "Microsoft JhengHei UI", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "SimHei", "Arial" }, 16);
+			if (font != null)
+			{
+				return font;
+			}
+		}
+		catch (Exception ex)
+		{
+			Main.LogWarning("OS font unavailable: " + ex.Message);
+		}
+		return Resources.GetBuiltinResource<Font>("Arial.ttf");
+	}
+
+	private void BuildWindow()
+	{
+		_builtLocale = Localisation.CurrentLocale;
+		if (_font == null)
+		{
+			_font = LoadFont();
+		}
+		_root = new GameObject("Cards Manager Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+		_root.transform.SetParent(base.transform, worldPositionStays: false);
+		Canvas canvas = _root.GetComponent<Canvas>();
+		canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+		canvas.sortingOrder = 32001;
+		CanvasScaler scaler = _root.GetComponent<CanvasScaler>();
+		scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+		scaler.referenceResolution = new Vector2(1280f, 720f);
+		scaler.matchWidthOrHeight = 0.5f;
+		RectTransform shade = Box(_root.transform, "Shade", new Color(0f, 0f, 0f, 0.55f)).GetComponent<RectTransform>();
+		shade.anchorMin = Vector2.zero;
+		shade.anchorMax = Vector2.one;
+		shade.offsetMin = Vector2.zero;
+		shade.offsetMax = Vector2.zero;
+		GameObject window = Box(_root.transform, "Window", Panel);
+		_window = window.GetComponent<RectTransform>();
+		_window.anchorMin = (_window.anchorMax = new Vector2(0.5f, 0.5f));
+		_window.pivot = new Vector2(0.5f, 0.5f);
+		_window.sizeDelta = new Vector2(Width, Height);
+		_window.anchoredPosition = Vector2.zero;
+		Transform w = window.transform;
+		Place(Box(w, "Header", Dark), 0f, 0f, Width, 64f);
+		for (int i = 0; i < 3; i++)
+		{
+			int mode = i;
+			_modeButtons[i] = MakeButton(w, "Mode " + i, 16f + (float)i * 100f, 10f, 96f, 44f, ButtonGrey, out _modeTexts[i], 16);
+			_modeBackgrounds[i] = _modeButtons[i].GetComponent<Image>();
+			_modeTexts[i].text = CMText.Get(ModeKey(i));
+			_modeTexts[i].resizeTextForBestFit = true;
+			_modeTexts[i].resizeTextMinSize = 10;
+			_modeTexts[i].resizeTextMaxSize = 16;
+			_modeButtons[i].onClick.AddListener(delegate
+			{
+				SetMode(mode);
+			});
+		}
+		_search = MakeSearchField(w, 330f, 10f, 420f, 44f);
+		_search.onValueChanged.AddListener(delegate
+		{
+			HideTooltip();
+			Refresh(resetScroll: true);
+		});
+		Button enableAll = MakeButton(w, "Enable all", 766f, 10f, 172f, 44f, Green, out _enableAllText, 15);
+		enableAll.onClick.AddListener(delegate
+		{
+			Batch(value: true);
+		});
+		Button disableAll = MakeButton(w, "Disable all", 946f, 10f, 172f, 44f, Red, out _disableAllText, 15);
+		disableAll.onClick.AddListener(delegate
+		{
+			Batch(value: false);
+		});
+		foreach (Text text in new Text[2] { _enableAllText, _disableAllText })
+		{
+			text.resizeTextForBestFit = true;
+			text.resizeTextMinSize = 10;
+			text.resizeTextMaxSize = 15;
+		}
+		UpdateBatchLabels();
+		Text closeText;
+		Button close = MakeButton(w, "Close", Width - 60f, 10f, 44f, 44f, new Color(0.55f, 0.16f, 0.2f, 1f), out closeText, 24);
+		closeText.text = "×";
+		close.onClick.AddListener(CloseWindow);
+		Place(Box(w, "HeaderLine", Lime), 0f, 64f, Width, 3f);
+		_info = MakeText(w, "Info", 20f, 70f, Width - 40f, 26f, 14, TextAnchor.MiddleLeft);
+		_info.color = new Color(1f, 1f, 1f, 0.75f);
+		ScrollRect sideScroll = MakeScroll(w, "Sidebar", 16f, ContentY, 204f, ContentHeight, out _sideContent);
+		sideScroll.GetComponent<Image>().color = Dark;
+		VerticalLayoutGroup list = _sideContent.gameObject.AddComponent<VerticalLayoutGroup>();
+		list.spacing = 4f;
+		list.padding = new RectOffset(4, 4, 4, 4);
+		list.childControlHeight = true;
+		list.childControlWidth = true;
+		list.childForceExpandHeight = false;
+		list.childForceExpandWidth = true;
+		_sideContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+		_gridScroll = MakeScroll(w, "Grid", GridX, ContentY, Width - GridX - 16f, ContentHeight, out _gridContent);
+		_gridScroll.GetComponent<Image>().color = new Color(0.07f, 0.06f, 0.15f, 1f);
+		_gridScroll.onValueChanged.AddListener(delegate
+		{
+			HideTooltip();
+		});
+		GridLayoutGroup grid = _gridContent.gameObject.AddComponent<GridLayoutGroup>();
+		grid.cellSize = new Vector2(146f, 204f);
+		grid.spacing = new Vector2(10f, 10f);
+		grid.padding = new RectOffset(10, 10, 10, 10);
+		grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+		grid.constraintCount = 6;
+		_gridContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+		_status = MakeText(w, "Status", 20f, 646f, Width - 40f, 28f, 14, TextAnchor.MiddleLeft);
+		_tooltip = Box(w, "Tooltip", new Color(0.03f, 0.03f, 0.07f, 0.97f));
+		_tooltip.GetComponent<Image>().raycastTarget = false;
+		_tooltipRect = Place(_tooltip, 0f, 0f, TooltipWidth, 100f).GetComponent<RectTransform>();
+		GameObject edge = Place(Box(_tooltip.transform, "Edge", Lime), 0f, 0f, 3f, 100f);
+		edge.GetComponent<Image>().raycastTarget = false;
+		_tooltipEdge = edge.GetComponent<RectTransform>();
+		_tooltipText = MakeText(_tooltip.transform, "Text", 12f, 8f, TooltipWidth - 22f, 84f, 14, TextAnchor.UpperLeft);
+		_tooltipText.verticalOverflow = VerticalWrapMode.Overflow;
+		_tooltip.SetActive(value: false);
+		_root.SetActive(value: false);
+	}
+
+	/// <summary>Builds the card cells and sidebar when the set of cards (or registered pages / mods) changed.</summary>
+	private void SyncCatalog(bool force)
+	{
+		if (_root == null || GameData.Main == null)
+		{
+			return;
+		}
+		int revision = UnlockHelpers.CatalogRevision;
+		if (!force && revision == _builtCatalogRevision && _cells.Count > 0)
+		{
+			return;
+		}
+		_builtCatalogRevision = revision;
+		List<CardEntry> entries = CardCatalog.Build();
+		string signature = string.Join(",", entries.Select((CardEntry e) => e.Id + ":" + (e.ModName ?? "") + ":" + string.Join("|", e.Pages)));
+		if (!force && signature == _builtCatalogSignature && _cells.Count == entries.Count)
+		{
+			return;
+		}
+		_builtCatalogSignature = signature;
+		HideTooltip();
+		foreach (Cell cell in _cells)
+		{
+			UnityEngine.Object.Destroy(cell.Root);
+		}
+		_cells.Clear();
+		_cellById.Clear();
+		_pictureQueue.Clear();
+		foreach (CardEntry entry in entries)
+		{
+			Cell cell2 = MakeCell(entry);
+			_cells.Add(cell2);
+			_cellById[entry.Id] = cell2;
+		}
+		BuildCategories(entries);
+		RefreshState();
+		Refresh(resetScroll: false);
+	}
+
+	private void BuildCategories(List<CardEntry> entries)
+	{
+		foreach (Category category in _categories)
+		{
+			if (category.Button != null)
+			{
+				UnityEngine.Object.Destroy(category.Button.gameObject);
+			}
+			else if (category.Text != null)
+			{
+				UnityEngine.Object.Destroy(category.Text.gameObject);
+			}
+		}
+		_categories.Clear();
+		AddCategory(CategoryEnabled, CMText.Get("cat.enabled"), (CardEntry e) => UnlockHelpers.GetEnabledState(e.Unlock), always: true);
+		AddCategory(CategoryAll, CMText.Get("cat.all"), (CardEntry e) => true, always: true);
+		AddCategory(CategoryFavourites, CMText.Get("cat.fav"), (CardEntry e) => CardCatalog.IsFavourite(e.Id), always: true);
+		AddCategory(CategoryRun, CMText.Get("cat.run"), (CardEntry e) => _active.Contains(e.Id), always: false);
+		AddCategory(CategoryAutoAdd, CMText.Get("cat.autoadd"), (CardEntry e) => UnlockHelpers.GetAutoAddState(e.Unlock), always: false);
+		AddCategory(CategoryDisabled, CMText.Get("cat.disabled"), (CardEntry e) => !UnlockHelpers.GetEnabledState(e.Unlock), always: false);
+		AddHeading("h:dishes", CMText.Get("cat.head.dishes"));
+		foreach (CardKind kind in new CardKind[6]
+		{
+			CardKind.Main,
+			CardKind.Side,
+			CardKind.Starter,
+			CardKind.Dessert,
+			CardKind.Extra,
+			CardKind.OtherDish
+		})
+		{
+			CardKind k = kind;
+			AddCategory("kind:" + kind, CardCatalog.KindLabel(kind), (CardEntry e) => e.Kind == k, always: false);
+		}
+		AddHeading("h:cards", CMText.Get("cat.head.cards"));
+		foreach (CardKind kind2 in new CardKind[8]
+		{
+			CardKind.Customers,
+			CardKind.Effects,
+			CardKind.Themes,
+			CardKind.Franchise,
+			CardKind.HeatChill,
+			CardKind.Halloween,
+			CardKind.Settings,
+			CardKind.Other
+		})
+		{
+			CardKind k2 = kind2;
+			AddCategory("kind:" + kind2, CardCatalog.KindLabel(kind2), (CardEntry e) => e.Kind == k2, always: false);
+		}
+		AddHeading("h:mods", CMText.Get("cat.head.mods"));
+		foreach (string mod in (from e in entries
+			where e.ModName != null
+			select e.ModName).Distinct().OrderBy((string n) => n, StringComparer.OrdinalIgnoreCase))
+		{
+			string m = mod;
+			AddCategory("mod:" + mod, mod, (CardEntry e) => e.ModName == m, always: false);
+		}
+		foreach (string page in (from e in entries
+			from p in e.Pages
+			select p).Distinct().OrderBy((string n) => n, StringComparer.OrdinalIgnoreCase))
+		{
+			string p2 = page;
+			AddCategory("page:" + page, "· " + page, (CardEntry e) => e.Pages.Contains(p2), always: false);
+		}
+	}
+
+	private void AddCategory(string key, string label, Func<CardEntry, bool> match, bool always)
+	{
+		GameObject gameObject = Box(_sideContent, "Category " + key, SideColour);
+		gameObject.AddComponent<LayoutElement>().preferredHeight = 34f;
+		Button button = gameObject.AddComponent<Button>();
+		ColorBlock colors = button.colors;
+		colors.highlightedColor = new Color(1.2f, 1.2f, 1.2f, 1f);
+		colors.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.45f);
+		button.colors = colors;
+		Category category = new Category
+		{
+			Key = key,
+			Label = label,
+			AlwaysVisible = always,
+			Match = match,
+			Button = button,
+			Background = gameObject.GetComponent<Image>(),
+			Text = MakeText(gameObject.transform, "Label", 10f, 0f, 180f, 34f, 15, TextAnchor.MiddleLeft)
+		};
+		category.Text.resizeTextForBestFit = true;
+		category.Text.resizeTextMinSize = 10;
+		category.Text.resizeTextMaxSize = 15;
+		button.onClick.AddListener(delegate
+		{
+			SelectCategory(category.Key);
+		});
+		_categories.Add(category);
+	}
+
+	private void AddHeading(string key, string label)
+	{
+		Text text = MakeText(_sideContent, "Heading " + key, 0f, 0f, 190f, 24f, 13, TextAnchor.LowerLeft);
+		text.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+		text.text = "  " + label;
+		text.color = Lime;
+		text.fontStyle = FontStyle.Bold;
+		_categories.Add(new Category
+		{
+			Key = key,
+			Label = label,
+			Heading = true,
+			Text = text
+		});
+	}
+
+	private Cell MakeCell(CardEntry entry)
+	{
+		GameObject gameObject = Box(_gridContent, "Card " + entry.Id, CellEnabled);
+		Button button = gameObject.AddComponent<Button>();
+		ColorBlock colors = button.colors;
+		colors.highlightedColor = new Color(1.25f, 1.25f, 1.25f, 1f);
+		colors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+		button.colors = colors;
+		Cell cell = new Cell
+		{
+			Entry = entry,
+			Root = gameObject,
+			Background = gameObject.GetComponent<Image>()
+		};
+		Color swatch = new Color(0.35f, 0.35f, 0.45f, 1f);
+		try
+		{
+			swatch = entry.Unlock.Colour;
+			swatch.a = 1f;
+		}
+		catch (Exception)
+		{
+		}
+		cell.SwatchColour = Color.Lerp(swatch, new Color(0.1f, 0.1f, 0.15f, 1f), 0.35f);
+		cell.Swatch = Place(Box(gameObject.transform, "Swatch", cell.SwatchColour), 8f, 8f, 130f, 120f).GetComponent<Image>();
+		cell.Swatch.raycastTarget = false;
+		cell.SwatchText = MakeText(gameObject.transform, "Kind", 12f, 8f, 122f, 120f, 15, TextAnchor.MiddleCenter);
+		cell.SwatchText.text = CardCatalog.KindLabel(entry.Kind);
+		cell.SwatchText.color = new Color(1f, 1f, 1f, 0.8f);
+		GameObject picture = new GameObject("Picture", typeof(RectTransform), typeof(RawImage));
+		picture.transform.SetParent(gameObject.transform, worldPositionStays: false);
+		Place(picture, 8f, 8f, 130f, 120f);
+		cell.Picture = picture.GetComponent<RawImage>();
+		cell.Picture.raycastTarget = false;
+		cell.Picture.color = new Color(1f, 1f, 1f, 0f);
+		cell.PictureRect = picture.GetComponent<RectTransform>();
+		cell.RunRibbon = Place(Box(gameObject.transform, "Run", RunBlue), 8f, 108f, 130f, 20f);
+		cell.RunRibbon.GetComponent<Image>().raycastTarget = false;
+		Text ribbonText = MakeText(cell.RunRibbon.transform, "Label", 0f, 0f, 130f, 20f, 13, TextAnchor.MiddleCenter);
+		ribbonText.text = CMText.Get("badge.run");
+		cell.StateBg = Place(Box(gameObject.transform, "State", Green), 4f, 4f, 26f, 26f).GetComponent<Image>();
+		cell.StateBg.raycastTarget = false;
+		cell.StateText = MakeText(cell.StateBg.transform, "Label", 0f, 0f, 26f, 26f, 18, TextAnchor.MiddleCenter);
+		Text starText;
+		Button star = MakeButton(gameObject.transform, "Favourite", 114f, 4f, 28f, 28f, new Color(0f, 0f, 0f, 0.45f), out starText, 18);
+		cell.Star = starText;
+		star.onClick.AddListener(delegate
+		{
+			ToggleFavourite(cell);
+		});
+		cell.Name = MakeText(gameObject.transform, "Name", 4f, 130f, 138f, 42f, 15, TextAnchor.MiddleCenter);
+		cell.Name.text = entry.Name;
+		cell.Name.resizeTextForBestFit = true;
+		cell.Name.resizeTextMinSize = 10;
+		cell.Name.resizeTextMaxSize = 15;
+		Text autoText;
+		Button auto = MakeButton(gameObject.transform, "AutoAdd", 6f, 176f, 64f, 22f, ButtonGrey, out autoText, 13);
+		cell.AutoBg = auto.GetComponent<Image>();
+		cell.AutoText = autoText;
+		autoText.text = "+ " + CMText.Get("btn.autoadd");
+		auto.onClick.AddListener(delegate
+		{
+			ToggleAutoAdd(cell);
+		});
+		Text runText;
+		cell.RunButton = MakeButton(gameObject.transform, "RunChange", 76f, 176f, 64f, 22f, RunBlue, out runText, 13);
+		cell.RunBg = cell.RunButton.GetComponent<Image>();
+		cell.RunText = runText;
+		cell.RunButton.onClick.AddListener(delegate
+		{
+			ChangeRun(cell);
+		});
+		button.onClick.AddListener(delegate
+		{
+			ToggleEnabled(cell);
+		});
+		CellPointer pointer = gameObject.AddComponent<CellPointer>();
+		pointer.Enter = delegate
+		{
+			ShowTooltip(cell);
+		};
+		pointer.Exit = delegate
+		{
+			if (_hovered == cell)
+			{
+				HideTooltip();
+			}
+		};
+		pointer.RightClick = delegate
+		{
+			ToggleFavourite(cell);
+		};
+		return cell;
+	}
+
+	// ----- state -----
+
+	private void ReadActive()
+	{
+		HashSet<int> ids;
+		try
+		{
+			ids = CardCatalog.ReadActiveIds();
+		}
+		catch (Exception ex)
+		{
+			Main.LogWarning("Could not read the current cards: " + ex.Message);
+			ids = new HashSet<int>();
+		}
+		if (!ids.SetEquals(_active))
+		{
+			_active = ids;
+			RefreshState();
+			if (_selected == CategoryRun)
+			{
+				Refresh(resetScroll: false);
+			}
+		}
+	}
+
+	/// <summary>Updates every cell's badges and the sidebar counts after a preference or run change.</summary>
+	private void RefreshState()
+	{
+		_badgeRevision = Main.SettingsRevision;
+		_operationRevision = OperationLog.Revision;
+		bool inKitchen = GameInfo.CurrentScene == SceneType.Kitchen;
+		bool isHost = NetworkHelper.IsHost();
+		foreach (Cell cell in _cells)
+		{
+			UpdateCell(cell, inKitchen, isHost);
+		}
+		UpdateSidebar();
+		if (_hovered != null && _tooltip != null && _tooltip.activeSelf)
+		{
+			ShowTooltip(_hovered);
+		}
+	}
+
+	private void UpdateCell(Cell cell, bool inKitchen, bool isHost)
+	{
+		Unlock unlock = cell.Entry.Unlock;
+		bool enabled = UnlockHelpers.GetEnabledState(unlock);
+		cell.Background.color = (enabled ? CellEnabled : CellDisabled);
+		cell.StateBg.color = (enabled ? Green : Red);
+		cell.StateText.text = (enabled ? "√" : "×");
+		cell.Name.color = (enabled ? Color.white : Muted);
+		bool hasPicture = cell.PictureDone && cell.Picture.texture != null;
+		cell.Picture.color = new Color(1f, 1f, 1f, (!hasPicture) ? 0f : (enabled ? 1f : 0.4f));
+		Color swatch = cell.SwatchColour;
+		swatch.a = ((hasPicture && cell.IsCardFace) ? 0f : (enabled ? 1f : 0.45f));
+		cell.Swatch.color = swatch;
+		bool favourite = CardCatalog.IsFavourite(cell.Entry.Id);
+		cell.Star.text = (favourite ? "★" : "☆");
+		cell.Star.color = (favourite ? Gold : Color.white);
+		bool inRun = _active.Contains(cell.Entry.Id);
+		cell.RunRibbon.SetActive(inRun);
+		switch (AutoAddPresentation.GetState(unlock))
+		{
+		case AutoAddIndicatorState.Ready:
+			cell.AutoBg.color = Green;
+			break;
+		case AutoAddIndicatorState.MissingRequirement:
+			cell.AutoBg.color = Yellow;
+			break;
+		case AutoAddIndicatorState.Blocked:
+			cell.AutoBg.color = Red;
+			break;
+		default:
+			cell.AutoBg.color = ButtonGrey;
+			break;
+		}
+		cell.AutoText.color = (UnlockHelpers.GetAutoAddState(unlock) ? Color.white : new Color(1f, 1f, 1f, 0.6f));
+		cell.RunButton.gameObject.SetActive(inKitchen);
+		if (inKitchen)
+		{
+			bool pending = OperationLog.PendingIds.Contains(cell.Entry.Id);
+			cell.RunText.text = (pending ? "…" : CMText.Get(inRun ? "btn.run.remove" : "btn.run.add"));
+			cell.RunButton.interactable = isHost && !pending;
+			cell.RunBg.color = (inRun ? Orange : RunBlue);
+		}
+	}
+
+	private void UpdateSidebar()
+	{
+		bool searching = _query.Length > 0;
+		bool inKitchen = GameInfo.CurrentScene == SceneType.Kitchen;
+		foreach (Category category in _categories)
+		{
+			if (category.Heading)
+			{
+				continue;
+			}
+			int count = 0;
+			foreach (Cell cell in _cells)
+			{
+				if (category.Match(cell.Entry))
+				{
+					count++;
+				}
+			}
+			category.Count = count;
+			category.Text.text = category.Label + "  (" + count + ")";
+			category.Button.interactable = !searching || category.Key == CategoryAll;
+			category.Background.color = ((category.Key == _selected) ? Lime : SideColour);
+			category.Text.color = (category.Button.interactable ? Color.white : Muted);
+			bool visible = category.AlwaysVisible || count > 0 || category.Key == _selected || (category.Key == CategoryRun && inKitchen);
+			category.Button.gameObject.SetActive(visible);
+		}
+		// A heading is shown when any category below it (up to the next heading) is shown.
+		for (int i = 0; i < _categories.Count; i++)
+		{
+			if (!_categories[i].Heading)
+			{
+				continue;
+			}
+			bool any = false;
+			for (int j = i + 1; j < _categories.Count && !_categories[j].Heading; j++)
+			{
+				any |= _categories[j].Button.gameObject.activeSelf;
+			}
+			_categories[i].Text.gameObject.SetActive(any);
+		}
+	}
+
+	private Category FindCategory(string key)
+	{
+		foreach (Category category in _categories)
+		{
+			if (!category.Heading && category.Key == key)
+			{
+				return category;
+			}
+		}
+		return null;
+	}
+
+	private void Refresh(bool resetScroll)
+	{
+		if (_search == null)
+		{
+			return;
+		}
+		_query = _search.text.Trim();
+		if (_query.Length > 0)
+		{
+			_selected = CategoryAll;
+		}
+		Category selected = FindCategory(_selected);
+		if (selected == null && _categories.Count > 0)
+		{
+			_selected = CategoryAll;
+			selected = FindCategory(_selected);
+		}
+		_pictureQueue.Clear();
+		_visibleCount = 0;
+		foreach (Cell cell in _cells)
+		{
+			bool visible = CardRules.MatchesSearch(_query, cell.Entry.SearchFields, cell.Entry.Id) && (selected == null || selected.Match(cell.Entry));
+			cell.Visible = visible;
+			cell.Root.SetActive(visible);
+			if (visible)
+			{
+				_visibleCount++;
+				if (!cell.PictureDone)
+				{
+					_pictureQueue.Enqueue(cell);
+				}
+			}
+		}
+		foreach (Cell cell2 in _cells)
+		{
+			if (!cell2.PictureDone && !cell2.Visible)
+			{
+				_pictureQueue.Enqueue(cell2);
+			}
+		}
+		_batchArmed = null;
+		UpdateBatchLabels();
+		UpdateSidebar();
+		if (resetScroll)
+		{
+			Canvas.ForceUpdateCanvases();
+			_gridScroll.verticalNormalizedPosition = 1f;
+		}
+	}
+
+	private void SelectCategory(string key)
+	{
+		if (_query.Length > 0 && key != CategoryAll)
+		{
+			return;
+		}
+		_selected = key;
+		HideTooltip();
+		Refresh(resetScroll: true);
+	}
+
+	// ----- actions -----
+
+	private void ToggleEnabled(Cell cell)
+	{
+		bool value = !UnlockHelpers.GetEnabledState(cell.Entry.Unlock);
+		if (SetPreference(new Unlock[1] { cell.Entry.Unlock }, autoAdd: false, value, out var _))
+		{
+			ShowNotice(CMText.Get("availability") + ": " + cell.Entry.Name + " · " + CMText.Get(value ? "on" : "off"), failure: false);
+		}
+		AfterStateChange();
+	}
+
+	private void ToggleAutoAdd(Cell cell)
+	{
+		bool value = !UnlockHelpers.GetAutoAddState(cell.Entry.Unlock);
+		if (SetPreference(new Unlock[1] { cell.Entry.Unlock }, autoAdd: true, value, out var _))
+		{
+			Main.BumpSettingsRevision();
+			string text = CMText.Get("autoadd") + ": " + cell.Entry.Name + " · " + CMText.Get(value ? "on" : "off");
+			if (value)
+			{
+				text = text + " · " + UnlockHelpers.GetAutoAddStatus(cell.Entry.Unlock);
+			}
+			ShowNotice(text, failure: false);
+		}
+		AfterStateChange();
+	}
+
+	private void ToggleFavourite(Cell cell)
+	{
+		bool favourite = !CardCatalog.IsFavourite(cell.Entry.Id);
+		try
+		{
+			CardCatalog.SetFavourite(cell.Entry.Id, favourite);
+			ShowNotice(CMText.Get(favourite ? "notice.fav.on" : "notice.fav.off", cell.Entry.Name), failure: false);
+		}
+		catch (Exception ex)
+		{
+			Main.LogError(ex);
+			ShowNotice(CMText.Get("save.failed"), failure: true);
+		}
+		AfterStateChange();
+	}
+
+	private void ChangeRun(Cell cell)
+	{
+		int id = cell.Entry.Id;
+		bool inRun = _active.Contains(id);
+		string message;
+		bool ok;
+		try
+		{
+			ok = (inRun ? CardsManagerController.RemoveProgressionUnlock(id, out message) : CardsManagerController.AddProgressionUnlock(id, out message));
+		}
+		catch (Exception ex)
+		{
+			Main.LogError(ex);
+			ok = false;
+			message = ex.Message;
+		}
+		if (ok)
+		{
+			OperationLog.PendingIds.Add(id);
+		}
+		OperationLog.SetResult(message, !ok);
+		ShowNotice(OperationLog.Summary, !ok);
+		_nextActiveRead = 0f;
+		RefreshState();
+	}
+
+	private void OnOperationCompleted(int id, bool success, string message)
+	{
+		OperationLog.PendingIds.Remove(id);
+		if (IsOpen)
+		{
+			ShowNotice(ResultTextPager.FirstLine(message), !success);
+		}
+		_nextActiveRead = 0f;
+	}
+
+	private void Batch(bool value)
+	{
+		List<Unlock> visible = (from c in _cells
+			where c.Visible
+			select c.Entry.Unlock).ToList();
+		if (visible.Count == 0)
+		{
+			return;
+		}
+		if (_batchArmed != value || Time.unscaledTime > _batchArmedUntil)
+		{
+			// First click arms the action; a second click within 3 seconds applies it.
+			_batchArmed = value;
+			_batchArmedUntil = Time.unscaledTime + 3f;
+			UpdateBatchLabels();
+			return;
+		}
+		_batchArmed = null;
+		UpdateBatchLabels();
+		if (SetPreference(visible, autoAdd: false, value, out var changed))
+		{
+			ShowNotice(CMText.Get("batch.done", CMText.Get(value ? "batch.enable" : "batch.disable"), changed), failure: false);
+		}
+		AfterStateChange();
+	}
+
+	private void UpdateBatchLabels()
+	{
+		if (_enableAllText == null)
+		{
+			return;
+		}
+		int count = 0;
+		foreach (Cell cell in _cells)
+		{
+			if (cell.Visible)
+			{
+				count++;
+			}
+		}
+		_enableAllText.text = ((_batchArmed == true) ? CMText.Get("batch.confirm", count) : CMText.Get("batch.enable"));
+		_disableAllText.text = ((_batchArmed == false) ? CMText.Get("batch.confirm", count) : CMText.Get("batch.disable"));
+	}
+
+	private bool SetPreference(IEnumerable<Unlock> cards, bool autoAdd, bool value, out int changed)
+	{
+		changed = 0;
+		try
+		{
+			changed = CardPreferenceBatch.Set(cards, autoAdd, value);
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Main.LogError(ex);
+			ShowNotice(CMText.Get((ex is AggregateException) ? "save.failed.restore" : "save.failed"), failure: true);
+			return false;
+		}
+	}
+
+	private void AfterStateChange()
+	{
+		Main.BumpSettingsRevision();
+		RefreshState();
+		if (_selected == CategoryEnabled || _selected == CategoryDisabled || _selected == CategoryFavourites || _selected == CategoryAutoAdd)
+		{
+			Refresh(resetScroll: false);
+		}
+		else
+		{
+			UpdateBatchLabels();
+		}
+	}
+
+	private void SetMode(int mode)
+	{
+		if (Main.PrefManager == null)
+		{
+			return;
+		}
+		Main.PrefManager.Set("Mode", mode);
+		Main.NotifyPreferencesChanged();
+		RefreshMode();
+		ShowNotice(CMText.Get("notice.mode", CMText.Get(ModeKey(mode))), failure: false);
+	}
+
+	private static string ModeKey(int mode)
+	{
+		return mode switch
+		{
+			2 => "mode.whitelist",
+			1 => "mode.blacklist",
+			_ => "mode.vanilla",
+		};
+	}
+
+	private void RefreshMode()
+	{
+		int mode = Main.PrefManager?.Get<int>("Mode") ?? 0;
+		for (int i = 0; i < 3; i++)
+		{
+			_modeBackgrounds[i].color = ((i == mode) ? Lime : ButtonGrey);
+		}
+		string text = CMText.Get("mode") + ": " + CMText.Get(ModeKey(mode)) + " — " + CMText.Get(ModeKey(mode) + ".help");
+		if (!NetworkHelper.IsHost())
+		{
+			text = text + "  " + CMText.Get("status.client");
+		}
+		string warning = TurboModeResolver.Warning;
+		if (!string.IsNullOrEmpty(warning))
+		{
+			text = text + "  " + warning;
+		}
+		_info.text = text;
+	}
+
+	// ----- status, tooltip -----
+
+	private void ShowNotice(string message, bool failure)
+	{
+		_notice = message ?? "";
+		_noticeFailure = failure;
+		_noticeUntil = Time.unscaledTime + 4f;
+	}
+
+	private void UpdateStatus()
+	{
+		if (_status == null)
+		{
+			return;
+		}
+		if (_cells.Count == 0)
+		{
+			_status.text = CMText.Get("status.loading");
+			return;
+		}
+		string text = ((_query.Length > 0) ? CMText.Get("status.search", _visibleCount, CMText.Escape(_query)) : CMText.Get("status.count", _visibleCount, _cells.Count));
+		if (Time.unscaledTime < _noticeUntil && _notice.Length > 0)
+		{
+			text = (_noticeFailure ? "<color=#ff8080>" : "<color=#a0ffb0>") + CMText.Escape(_notice) + "</color>     " + text;
+		}
+		else
+		{
+			text = text + "   ·   " + CMText.Get("status.hint");
+		}
+		_status.text = text;
+	}
+
+	private void ShowTooltip(Cell cell)
+	{
+		if (_tooltip == null || cell == null || cell.Root == null || !cell.Root.activeInHierarchy)
+		{
+			return;
+		}
+		_hovered = cell;
+		_tooltipText.text = BuildTooltip(cell.Entry);
+		float height = Mathf.Max(40f, _tooltipText.preferredHeight + 18f);
+		_tooltipText.rectTransform.sizeDelta = new Vector2(TooltipWidth - 22f, height - 16f);
+		_tooltipRect.sizeDelta = new Vector2(TooltipWidth, height);
+		_tooltipEdge.sizeDelta = new Vector2(3f, height);
+		Vector3[] corners = new Vector3[4];
+		cell.Root.GetComponent<RectTransform>().GetWorldCorners(corners);
+		Vector2 min = _window.InverseTransformPoint(corners[0]);
+		Vector2 max = _window.InverseTransformPoint(corners[2]);
+		float left = min.x + Width / 2f;
+		float right = max.x + Width / 2f;
+		float top = Height / 2f - max.y;
+		float x = right + 8f;
+		if (x + TooltipWidth > Width - 8f)
+		{
+			x = left - 8f - TooltipWidth;
+		}
+		float y = Mathf.Clamp(top, ContentY, Mathf.Max(ContentY, Height - 8f - height));
+		_tooltipRect.anchoredPosition = new Vector2(x, 0f - y);
+		_tooltip.transform.SetAsLastSibling();
+		_tooltip.SetActive(value: true);
+	}
+
+	private void HideTooltip()
+	{
+		_hovered = null;
+		if (_tooltip != null)
+		{
+			_tooltip.SetActive(value: false);
+		}
+	}
+
+	internal static string BuildTooltip(CardEntry entry)
+	{
+		Unlock unlock = entry.Unlock;
+		StringBuilder builder = new StringBuilder();
+		builder.Append("<size=18><b>").Append(CMText.Escape(entry.Name)).Append("</b></size>\n");
+		builder.Append("<color=#b0c4ff>").Append(CMText.Get("tip.category")).Append(": ")
+			.Append(CardCatalog.KindLabel(entry.Kind))
+			.Append(" · ")
+			.Append(CMText.Get("tip.source"))
+			.Append(": ")
+			.Append(CMText.Escape(entry.ModName ?? CMText.Get("tip.vanilla")))
+			.Append(" · ID ")
+			.Append(entry.Id)
+			.Append("</color>\n");
+		bool enabled = UnlockHelpers.GetEnabledState(unlock);
+		builder.Append(CMText.Get("tip.state")).Append(": ").Append(enabled ? "<color=#80ff90>" : "<color=#ff8080>")
+			.Append(CMText.Get(enabled ? "enabled" : "disabled"))
+			.Append("</color>");
+		if (CardCatalog.IsFavourite(entry.Id))
+		{
+			builder.Append(" · <color=#ffd040>★ ").Append(CMText.Get("tip.favourite")).Append("</color>");
+		}
+		if (_instance != null && _instance._active.Contains(entry.Id))
+		{
+			builder.Append(" · <color=#70b8ff>").Append(CMText.Get("current")).Append("</color>");
+		}
+		builder.Append('\n');
+		if (!string.IsNullOrEmpty(entry.Description))
+		{
+			builder.Append('\n').Append(CMText.Escape(entry.Description)).Append('\n');
+		}
+		string flavour = "";
+		try
+		{
+			flavour = CardRules.StripRichText(unlock.FlavourText);
+		}
+		catch (Exception)
+		{
+		}
+		if (!string.IsNullOrEmpty(flavour))
+		{
+			builder.Append("<i><color=#c8c8d8>").Append(CMText.Escape(flavour)).Append("</color></i>\n");
+		}
+		AppendCards(builder, CMText.Get("requires"), unlock.Requires);
+		AppendCards(builder, CMText.Get("blockedby"), unlock.BlockedBy);
+		string autoAdd = UnlockHelpers.GetAutoAddStatus(unlock);
+		builder.Append('\n').Append(CMText.Get("autoadd")).Append(": ").Append(CMText.Escape(autoAdd));
+		if (!unlock.IsUnlockable)
+		{
+			builder.Append("\n<color=#ffc070>").Append(CMText.Get("tip.notunlockable")).Append("</color>");
+		}
+		builder.Append("\n<size=12><color=#9090a0>").Append(CMText.Get("tip.click")).Append("</color></size>");
+		return builder.ToString();
+	}
+
+	private static void AppendCards(StringBuilder builder, string label, IEnumerable<Unlock> cards)
+	{
+		if (cards == null)
+		{
+			return;
+		}
+		List<string> names = (from c in cards
+			where c != null
+			select CardRules.StripRichText(UnlockHelpers.GetDisplayName(c))).ToList();
+		if (names.Count != 0)
+		{
+			builder.Append('\n').Append(label).Append(": ")
+				.Append(CMText.Escape(string.Join(", ", names)));
+		}
+	}
+
+	/// <summary>Renders card pictures a few at a time (about 8 ms per frame) so opening the window never stalls.</summary>
+	private void RenderPictures()
+	{
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		int budget = _pictureQueue.Count;
+		while (_pictureQueue.Count > 0 && budget-- > 0 && stopwatch.ElapsedMilliseconds < 8)
+		{
+			Cell cell = _pictureQueue.Dequeue();
+			if (cell.PictureDone || cell.Root == null)
+			{
+				continue;
+			}
+			Texture2D texture;
+			bool isCardFace;
+			CardPictures.Result result = CardPictures.TryGet(cell.Entry.Unlock, out texture, out isCardFace);
+			if (result == CardPictures.Result.Pending)
+			{
+				// The card element is still being prepared: keep the order and try again next frame.
+				_pictureQueue.Enqueue(cell);
+				for (int i = _pictureQueue.Count - 1; i > 0; i--)
+				{
+					_pictureQueue.Enqueue(_pictureQueue.Dequeue());
+				}
+				break;
+			}
+			cell.PictureDone = true;
+			if (result == CardPictures.Result.Ready && texture != null)
+			{
+				SetPicture(cell, texture, isCardFace);
+			}
+		}
+	}
+
+	private static void SetPicture(Cell cell, Texture2D texture, bool isCardFace)
+	{
+		cell.Picture.texture = texture;
+		cell.IsCardFace = isCardFace;
+		float maxWidth = 130f;
+		float maxHeight = 120f;
+		float aspect = (float)texture.width / Mathf.Max(1f, texture.height);
+		float width = maxWidth;
+		float height = width / aspect;
+		if (height > maxHeight)
+		{
+			height = maxHeight;
+			width = height * aspect;
+		}
+		cell.PictureRect.anchoredPosition = new Vector2(8f + (maxWidth - width) / 2f, 0f - (8f + (maxHeight - height) / 2f));
+		cell.PictureRect.sizeDelta = new Vector2(width, height);
+		bool enabled = UnlockHelpers.GetEnabledState(cell.Entry.Unlock);
+		cell.Picture.color = new Color(1f, 1f, 1f, enabled ? 1f : 0.4f);
+		cell.SwatchText.text = "";
+		if (isCardFace)
+		{
+			cell.Swatch.color = new Color(0f, 0f, 0f, 0f);
+		}
+	}
+
+	// ----- self-test access -----
+
+	internal int CellCount => _cells.Count;
+
+	internal int VisibleCount => _visibleCount;
+
+	internal string SelectedCategory => _selected;
+
+	internal int RenderedPictureCount => _cells.Count((Cell c) => c.PictureDone && c.Picture.texture != null);
+
+	internal int CardFacePictureCount => _cells.Count((Cell c) => c.PictureDone && c.Picture.texture != null && c.IsCardFace);
+
+	internal int PicturesQueued => _pictureQueue.Count;
+
+	internal bool TooltipVisible => _tooltip != null && _tooltip.activeSelf;
+
+	internal string TooltipText => (_tooltipText != null) ? _tooltipText.text : "";
+
+	internal string StatusText => (_status != null) ? _status.text : "";
+
+	internal List<string> CategoryKeys()
+	{
+		return (from c in _categories
+			where !c.Heading
+			select c.Key).ToList();
+	}
+
+	internal bool IsCategoryShown(string key)
+	{
+		Category category = _categories.FirstOrDefault((Category c) => c.Key == key);
+		if (category == null)
+		{
+			return false;
+		}
+		return category.Heading ? category.Text.gameObject.activeSelf : category.Button.gameObject.activeSelf;
+	}
+
+	internal int CategoryCount(string key)
+	{
+		return FindCategory(key)?.Count ?? (-1);
+	}
+
+	internal string CategoryLabel(string key)
+	{
+		return _categories.FirstOrDefault((Category c) => c.Key == key)?.Label;
+	}
+
+	internal void TestSelectCategory(string key)
+	{
+		SelectCategory(key);
+	}
+
+	internal void TestSetSearch(string text)
+	{
+		_search.text = text ?? "";
+		Refresh(resetScroll: true);
+	}
+
+	internal List<int> VisibleIds()
+	{
+		return (from c in _cells
+			where c.Visible
+			select c.Entry.Id).ToList();
+	}
+
+	internal bool TestClick(int id)
+	{
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return false;
+		}
+		ToggleEnabled(cell);
+		return true;
+	}
+
+	internal bool TestToggleFavourite(int id)
+	{
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return false;
+		}
+		ToggleFavourite(cell);
+		return true;
+	}
+
+	internal bool TestHover(int id)
+	{
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return false;
+		}
+		Canvas.ForceUpdateCanvases();
+		ShowTooltip(cell);
+		return TooltipVisible;
+	}
+
+	internal void TestHideTooltip()
+	{
+		HideTooltip();
+	}
+
+	internal void TestSetMode(int mode)
+	{
+		SetMode(mode);
+	}
+
+	internal string CellBadges(int id)
+	{
+		if (!_cellById.TryGetValue(id, out var cell))
+		{
+			return null;
+		}
+		return cell.StateText.text + "|" + cell.Star.text + "|" + (cell.RunRibbon.activeSelf ? "run" : "-");
+	}
+
+	/// <summary>
+	/// Renders the window offscreen (the screen may be unavailable over remote desktop): the canvas is
+	/// switched to a dedicated camera that draws into a RenderTexture, then restored.
+	/// </summary>
+	internal IEnumerator CaptureTo(string path, Action<bool, string> done, int width = 1280, int height = 720)
+	{
+		if (_root == null)
+		{
+			done?.Invoke(arg1: false, "window not built");
+			yield break;
+		}
+		_capturing = true;
+		Canvas canvas = _root.GetComponent<Canvas>();
+		GameObject cameraObject = new GameObject("Cards Manager capture camera");
+		cameraObject.transform.position = new Vector3(0f, 9000f, 0f);
+		Camera camera = cameraObject.AddComponent<Camera>();
+		camera.enabled = false;
+		camera.orthographic = true;
+		camera.clearFlags = CameraClearFlags.SolidColor;
+		camera.backgroundColor = new Color(0.16f, 0.16f, 0.2f, 1f);
+		camera.nearClipPlane = 0.05f;
+		camera.farClipPlane = 20f;
+		int layer = 5;
+		camera.cullingMask = 1 << layer;
+		Dictionary<Transform, int> layers = new Dictionary<Transform, int>();
+		foreach (Transform t in _root.GetComponentsInChildren<Transform>(includeInactive: true))
+		{
+			layers[t] = t.gameObject.layer;
+			t.gameObject.layer = layer;
+		}
+		// Lay the canvas out at exactly the capture size, whatever the real screen size is.
+		CanvasScaler scaler = _root.GetComponent<CanvasScaler>();
+		CanvasScaler.ScaleMode scaleMode = scaler.uiScaleMode;
+		scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
+		scaler.scaleFactor = (float)width / 1280f;
+		RenderTexture texture = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
+		camera.targetTexture = texture;
+		camera.aspect = (float)width / (float)height;
+		canvas.renderMode = RenderMode.ScreenSpaceCamera;
+		canvas.worldCamera = camera;
+		canvas.planeDistance = 1f;
+		bool ok = false;
+		string message = "";
+		yield return null;
+		yield return null;
+		try
+		{
+			Canvas.ForceUpdateCanvases();
+			camera.Render();
+			RenderTexture previous = RenderTexture.active;
+			RenderTexture.active = texture;
+			Texture2D image = new Texture2D(width, height, TextureFormat.RGB24, mipChain: false);
+			image.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
+			image.Apply();
+			RenderTexture.active = previous;
+			Directory.CreateDirectory(Path.GetDirectoryName(path));
+			File.WriteAllBytes(path, image.EncodeToPNG());
+			UnityEngine.Object.Destroy(image);
+			ok = true;
+			message = path;
+		}
+		catch (Exception ex)
+		{
+			message = ex.Message;
+		}
+		finally
+		{
+			canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+			canvas.worldCamera = null;
+			scaler.uiScaleMode = scaleMode;
+			camera.targetTexture = null;
+			foreach (KeyValuePair<Transform, int> pair in layers)
+			{
+				if (pair.Key != null)
+				{
+					pair.Key.gameObject.layer = pair.Value;
+				}
+			}
+			UnityEngine.Object.Destroy(cameraObject);
+			texture.Release();
+			UnityEngine.Object.Destroy(texture);
+			_capturing = false;
+		}
+		done?.Invoke(ok, message);
+	}
+
+	// ----- UI helpers -----
+
+	private static GameObject Box(Transform parent, string name, Color colour)
+	{
+		GameObject gameObject = new GameObject(name, typeof(RectTransform), typeof(Image));
+		gameObject.transform.SetParent(parent, worldPositionStays: false);
+		gameObject.GetComponent<Image>().color = colour;
+		return gameObject;
+	}
+
+	private static GameObject Place(GameObject gameObject, float x, float y, float width, float height)
+	{
+		RectTransform rect = gameObject.GetComponent<RectTransform>();
+		rect.anchorMin = (rect.anchorMax = new Vector2(0f, 1f));
+		rect.pivot = new Vector2(0f, 1f);
+		rect.anchoredPosition = new Vector2(x, 0f - y);
+		rect.sizeDelta = new Vector2(width, height);
+		return gameObject;
+	}
+
+	private Text MakeText(Transform parent, string name, float x, float y, float width, float height, int size, TextAnchor anchor)
+	{
+		GameObject gameObject = new GameObject(name, typeof(RectTransform), typeof(Text));
+		gameObject.transform.SetParent(parent, worldPositionStays: false);
+		Place(gameObject, x, y, width, height);
+		Text text = gameObject.GetComponent<Text>();
+		text.font = _font;
+		text.fontSize = size;
+		text.alignment = anchor;
+		text.color = Color.white;
+		text.horizontalOverflow = HorizontalWrapMode.Wrap;
+		text.verticalOverflow = VerticalWrapMode.Truncate;
+		text.raycastTarget = false;
+		return text;
+	}
+
+	private Button MakeButton(Transform parent, string name, float x, float y, float width, float height, Color colour, out Text label, int size)
+	{
+		GameObject gameObject = Place(Box(parent, name, colour), x, y, width, height);
+		Button button = gameObject.AddComponent<Button>();
+		ColorBlock colors = button.colors;
+		colors.highlightedColor = new Color(1.2f, 1.2f, 1.2f, 1f);
+		colors.disabledColor = new Color(0.55f, 0.55f, 0.55f, 0.5f);
+		button.colors = colors;
+		label = MakeText(gameObject.transform, "Label", 0f, 0f, width, height, size, TextAnchor.MiddleCenter);
+		return button;
+	}
+
+	private InputField MakeSearchField(Transform parent, float x, float y, float width, float height)
+	{
+		GameObject gameObject = Place(Box(parent, "Search", new Color(1f, 1f, 1f, 0.95f)), x, y, width, height);
+		Text text = MakeText(gameObject.transform, "Text", 14f, 0f, width - 28f, height, 18, TextAnchor.MiddleLeft);
+		text.color = new Color(0.08f, 0.07f, 0.16f, 1f);
+		text.supportRichText = false;
+		text.horizontalOverflow = HorizontalWrapMode.Overflow;
+		Text placeholder = MakeText(gameObject.transform, "Placeholder", 14f, 0f, width - 28f, height, 16, TextAnchor.MiddleLeft);
+		placeholder.text = CMText.Get("search.placeholder");
+		placeholder.color = new Color(0.3f, 0.3f, 0.4f, 0.75f);
+		placeholder.fontStyle = FontStyle.Italic;
+		InputField field = gameObject.AddComponent<InputField>();
+		field.textComponent = text;
+		field.placeholder = placeholder;
+		field.lineType = InputField.LineType.SingleLine;
+		field.caretColor = text.color;
+		field.caretWidth = 2;
+		field.customCaretColor = true;
+		return field;
+	}
+
+	private static ScrollRect MakeScroll(Transform parent, string name, float x, float y, float width, float height, out RectTransform content)
+	{
+		GameObject gameObject = Place(Box(parent, name, Color.clear), x, y, width, height);
+		gameObject.AddComponent<RectMask2D>();
+		ScrollRect scroll = gameObject.AddComponent<ScrollRect>();
+		GameObject contentObject = new GameObject("Content", typeof(RectTransform));
+		contentObject.transform.SetParent(gameObject.transform, worldPositionStays: false);
+		content = contentObject.GetComponent<RectTransform>();
+		content.anchorMin = new Vector2(0f, 1f);
+		content.anchorMax = new Vector2(1f, 1f);
+		content.pivot = new Vector2(0.5f, 1f);
+		content.anchoredPosition = Vector2.zero;
+		content.sizeDelta = Vector2.zero;
+		scroll.content = content;
+		scroll.viewport = gameObject.GetComponent<RectTransform>();
+		scroll.horizontal = false;
+		scroll.vertical = true;
+		scroll.movementType = ScrollRect.MovementType.Clamped;
+		scroll.scrollSensitivity = 40f;
+		return scroll;
+	}
+}

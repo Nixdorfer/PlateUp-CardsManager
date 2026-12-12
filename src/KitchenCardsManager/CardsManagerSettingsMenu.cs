@@ -14,15 +14,22 @@ internal sealed class CardsManagerSettingsMenu : CardsManagerLocalizedMenu
 	{
 	}
 
+	private int BuiltMode = int.MinValue;
+
+	public override void Update()
+	{
+		// The mode can also be switched in the cards window; keep this menu in step.
+		if (Main.PrefManager != null && Main.PrefManager.Get<int>("Mode") != BuiltMode)
+		{
+			QueueRedraw();
+		}
+		base.Update();
+	}
+
 	protected override void BuildMenu()
 	{
-		AddLabel("Cards Manager 1.5.5.1");
-		Setting("language", "Language", new string[3] { "auto", "zh-CN", "en" }, new string[3]
-		{
-			CMText.Get("language.auto"),
-			"简体中文",
-			"English"
-		}, 0, redraw: true);
+		BuiltMode = Main.PrefManager.Get<int>("Mode");
+		AddLabel(CMText.Get("title.version", Main.MOD_VERSION));
 		Setting("mode", "Mode", new int[3] { 0, 1, 2 }, CardsManagerLocalizedMenu.Labels("mode.vanilla", "mode.blacklist", "mode.whitelist"), 1, redraw: true);
 		AddInfo(CMText.Get(Main.PrefManager.Get<int>("Mode") switch
 		{
@@ -35,21 +42,20 @@ internal sealed class CardsManagerSettingsMenu : CardsManagerLocalizedMenu
 		{
 			AddInfo(warning);
 		}
-		AddSubmenuButton(CMText.Get("cards.open"), typeof(CardsManagerBrowserMenu));
-		AddSubmenuButton(CMText.Choose("Last operation details", "上次操作详情"), typeof(CardsManagerBrowserResultMenu));
+		AddButton(CMText.Get("cards.open"), delegate
+		{
+			CardsModal.Open(null);
+		});
+		AddSubmenuButton(CMText.Get("last.details"), typeof(CardsManagerBrowserResultMenu));
 		AddSubmenuButton(CMText.Get("rules"), typeof(CardsManagerRulesMenu));
-		AddSubmenuButton(CMText.Get("controls"), typeof(CardsManagerControlsMenu));
-		AddSubmenuButton(CMText.Get("display"), typeof(CardsManagerDisplayMenu));
 		AddSubmenuButton(CMText.Get("cards.reset"), typeof(CardsManagerResetMenu));
 		Back();
 	}
 
 	public override void CreateSubmenus(ref Dictionary<Type, Menu<MenuAction>> menus)
 	{
-		RegisterSubmenu(ref menus, () => new CardsManagerBrowserMenu(Container, ModuleList));
+		RegisterSubmenu(ref menus, () => new CardsManagerBrowserResultMenu(Container, ModuleList));
 		RegisterSubmenu(ref menus, () => new CardsManagerRulesMenu(Container, ModuleList));
-		RegisterSubmenu(ref menus, () => new CardsManagerControlsMenu(Container, ModuleList));
-		RegisterSubmenu(ref menus, () => new CardsManagerDisplayMenu(Container, ModuleList));
 		RegisterSubmenu(ref menus, () => new CardsManagerResetMenu(Container, ModuleList));
 	}
 }

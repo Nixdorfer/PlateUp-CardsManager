@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using KitchenCardsManager.Patches;
 using KitchenData;
 
 namespace KitchenCardsManager.Helpers;
@@ -25,7 +24,7 @@ internal static class AutoAddPresentation
 	internal static bool Refresh()
 	{
 		int catalogRevision = UnlockHelpers.CatalogRevision;
-		int viewsRevision = CardScrollerElement_Patch.ViewsRevision;
+		int viewsRevision = Main.SettingsRevision;
 		object prefManager = Main.PrefManager;
 		bool value = default(bool);
 		bool flag = Main.PrefManager == null || !Main.PrefManager.TryGet<bool>("AddRemoveValidityCheck", out value) || value;
@@ -72,7 +71,7 @@ internal static class AutoAddPresentation
 		{
 			return AutoAddIndicatorState.Blocked;
 		}
-		if (!Initialised || CatalogRevision != UnlockHelpers.CatalogRevision || ViewsRevision != CardScrollerElement_Patch.ViewsRevision || Preferences != Main.PrefManager)
+		if (!Initialised || CatalogRevision != UnlockHelpers.CatalogRevision || ViewsRevision != Main.SettingsRevision || Preferences != Main.PrefManager)
 		{
 			Refresh();
 		}

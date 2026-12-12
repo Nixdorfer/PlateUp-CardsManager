@@ -7,6 +7,7 @@ using UnityEngine;
 
 namespace KitchenCardsManager.Patches;
 
+/// <summary>In a restaurant, the pause menu's "Active Cards" entry opens the cards window on "In this run".</summary>
 [HarmonyPatch(typeof(PlayerPauseView), "SetupMenus")]
 internal static class ActiveCardsMenu_Patch
 {
@@ -16,9 +17,7 @@ internal static class ActiveCardsMenu_Patch
 	{
 		if (___Menus.TryGetValue(typeof(CardListMenu), out var value) && CanReplaceMenu(GameInfo.CurrentScene, value?.GetType()))
 		{
-			CardsManagerBrowserMenu cardsManagerBrowserMenu = new CardsManagerBrowserMenu(___ButtonContainer, ___ModuleList, openCurrentRun: true);
-			cardsManagerBrowserMenu.CreateSubmenus(ref ___Menus);
-			___Menus[typeof(CardListMenu)] = cardsManagerBrowserMenu;
+			___Menus[typeof(CardListMenu)] = new CardsModalLauncherMenu(___ButtonContainer, ___ModuleList, CardsModal.CategoryRun);
 		}
 	}
 

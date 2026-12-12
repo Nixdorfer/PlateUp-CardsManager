@@ -151,7 +151,8 @@ internal static class UnlockHelpers
 			return false;
 		}
 		// CodelessModInterop is optional: look it up at runtime instead of linking against it.
-		if (!TryGetModdedGdoName(id, out modName))
+		// Cards added through KitchenLib are recognised by their custom GDO registration.
+		if (!SafeTryGetModdedGdoName(id, out modName) && !TryGetKitchenLibModName(id, out modName))
 		{
 			return false;
 		}
@@ -160,6 +161,38 @@ internal static class UnlockHelpers
 			modName = "Modded";
 		}
 		return true;
+	}
+
+	private static bool SafeTryGetModdedGdoName(int id, out string modName)
+	{
+		try
+		{
+			return TryGetModdedGdoName(id, out modName);
+		}
+		catch (Exception)
+		{
+			modName = null;
+			return false;
+		}
+	}
+
+	private static bool TryGetKitchenLibModName(int id, out string modName)
+	{
+		modName = null;
+		try
+		{
+			KitchenLib.Customs.CustomGameDataObject custom = GDOUtils.GetCustomGameDataObject(id);
+			if (custom == null)
+			{
+				return false;
+			}
+			modName = string.IsNullOrWhiteSpace(custom.ModName) ? custom.ModID : custom.ModName;
+			return true;
+		}
+		catch (Exception)
+		{
+			return false;
+		}
 	}
 
 	private static System.Reflection.MethodInfo _tryGetModdedGdo;
@@ -633,8 +666,4 @@ internal static class UnlockHelpers
 		return false;
 	}
 
-	internal static void SetAutoAddIndicator(UnlockCardState cardState, Unlock unlock)
-	{
-		cardState?.UpdateAutoAdd(unlock);
-	}
 }
