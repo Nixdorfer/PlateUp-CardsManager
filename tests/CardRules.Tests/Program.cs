@@ -88,6 +88,7 @@ internal static class Program
 		SnapshotChecks();
 		GreyscaleChecks();
 		EssentialsChecks();
+		UndoChecks();
 
 		Console.WriteLine(_failed == 0 ? "ALL PASSED" : (_failed + " FAILED"));
 		return _failed == 0 ? 0 : 1;
@@ -374,5 +375,99 @@ internal static class Program
 		Check(CardsChannelCodec.ClientRole(true, true, false, CardsChannelCodec.ConnectGrace + 1f) == CardsChannelCodec.RoleShared, "channel up after the grace period: send to the host");
 		Check(CardsChannelCodec.ClientRole(true, false, true, 0f) == CardsChannelCodec.RoleShared && CardsChannelCodec.ClientRole(true, true, true, 0f) == CardsChannelCodec.RoleShared, "host state known: send to the host (also while the channel is reconnecting)");
 		Check(!CardsChannelCodec.ExpectsReply(CardsRequest.OpSync) && new[] { CardsRequest.OpEnable, CardsRequest.OpAutoAdd, CardsRequest.OpPref, CardsRequest.OpReset, CardsRequest.OpRunAdd, CardsRequest.OpRunRemove }.All(CardsChannelCodec.ExpectsReply), "only sync has no reply to wait for");
+	}
+
+	/// <summary>Undo / redo stacks of the cards window (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z).</summary>
+	private static void UndoChecks()
+	{
+		// Keys.
+		Check(UndoEntry.ReadKey(true, false, false, true, false) == UndoKey.Undo, "Ctrl+Z undoes");
+		Check(UndoEntry.ReadKey(true, true, false, true, false) == UndoKey.Redo && UndoEntry.ReadKey(true, false, false, false, true) == UndoKey.Redo, "Ctrl+Shift+Z and Ctrl+Y redo");
+		Check(UndoEntry.ReadKey(false, false, false, true, false) == UndoKey.None && UndoEntry.ReadKey(true, false, true, true, false) == UndoKey.None && UndoEntry.ReadKey(true, false, false, false, false) == UndoKey.None, "Z without Ctrl, AltGr+Z, Ctrl alone: nothing");
+
+		// Inverse of every kind.
+		UndoHistory history = new UndoHistory(3);
+		UndoEntry enable = history.Create(UndoKind.Enable);
+		enable.Ids.AddRange(new[] { 4, 9 });
+		enable.Value = true;
+		UndoEntry inverse = enable.Inverse();
+		Check(inverse.Kind == UndoKind.Enable && !inverse.Value && inverse.Ids.SequenceEqual(new[] { 4, 9 }) && inverse.Inverse().Value, "enable inverse disables the same cards");
+		Check(enable.For(UndoStep.Undo).Value == false && enable.For(UndoStep.Redo) == enable && enable.For(UndoStep.Do) == enable, "undo applies the inverse, redo / do the entry");
+		UndoEntry mode = history.Create(UndoKind.Mode);
+		mode.PreviousMode = 0;
+		mode.Mode = 2;
+		Check(mode.Inverse().Mode == 0 && mode.Inverse().PreviousMode == 2, "mode inverse restores the previous mode");
+		UndoEntry run = history.Create(UndoKind.Run);
+		run.Ids.Add(77);
+		run.Value = true;
+		Check(run.IsRun && !run.Inverse().Value && run.Inverse().Ids[0] == 77, "undo of + Run is - Run of the same card");
+
+		// Batch: only the cards that change are recorded.
+		List<int> changing = UndoEntry.Changing(new[] { new KeyValuePair<int, bool>(1, true), new KeyValuePair<int, bool>(2, false), new KeyValuePair<int, bool>(3, false), new KeyValuePair<int, bool>(3, false), new KeyValuePair<int, bool>(0, false) }, true);
+		Check(changing.SequenceEqual(new[] { 2, 3 }), "batch records only changed cards (no duplicates, no id 0)");
+		Check(UndoEntry.Changing(null, true).Count == 0, "batch of nothing");
+
+		// Stacks.
+		Check(!history.TryTakeUndo(out _) && !history.TryTakeRedo(out _), "empty history: nothing to undo / redo");
+		UndoEntry empty = history.Create(UndoKind.Enable);
+		Check(!history.Push(empty) && history.UndoCount == 0, "an operation that changed nothing is not recorded");
+		UndoEntry noMode = history.Create(UndoKind.Mode);
+		noMode.Mode = noMode.PreviousMode = 1;
+		Check(!history.Push(noMode), "mode set to the same value is not recorded");
+		Check(history.Push(enable) && history.Push(mode) && history.UndoCount == 2, "push");
+		Check(history.TryTakeUndo(out UndoEntry t1) && t1 == mode && history.CompleteUndo(t1) && history.RedoCount == 1 && history.UndoCount == 1, "undo moves the newest entry to redo");
+		Check(history.TryTakeRedo(out UndoEntry t2) && t2 == mode && history.CompleteRedo(t2) && history.UndoCount == 2 && history.RedoCount == 0, "redo moves it back");
+		history.TryTakeUndo(out UndoEntry t3);
+		history.CompleteUndo(t3);
+		UndoEntry fav = history.Create(UndoKind.Favourite);
+		fav.Ids.Add(5);
+		fav.Value = true;
+		Check(history.Push(fav) && history.RedoCount == 0, "a new operation clears redo");
+		Check(history.TryTakeUndo(out UndoEntry t4) && t4 == fav && history.Restore(t4, UndoStep.Undo) && history.PeekUndo == fav, "failed undo goes back to try again");
+		Check(!history.Restore(t4, UndoStep.Do), "restore of a plain operation does nothing");
+
+		// Bounded.
+		UndoHistory small = new UndoHistory(3);
+		for (int i = 1; i <= 5; i++)
+		{
+			UndoEntry e = small.Create(UndoKind.Favourite);
+			e.Ids.Add(i);
+			e.Value = true;
+			small.Push(e);
+		}
+		Check(small.UndoCount == 3 && small.PeekUndo.Ids[0] == 5, "bounded: oldest entries dropped");
+		small.TryTakeUndo(out UndoEntry s1);
+		small.TryTakeUndo(out UndoEntry s2);
+		small.TryTakeUndo(out UndoEntry s3);
+		Check(s3.Ids[0] == 3 && !small.TryTakeUndo(out _), "bounded: only the newest three can be undone");
+		Check(new UndoHistory().Capacity == UndoHistory.DefaultCapacity && UndoHistory.DefaultCapacity == 50, "default capacity 50");
+
+		// Scope: run entries are forgotten when the restaurant changes, the rest stays.
+		UndoHistory scoped = new UndoHistory();
+		UndoEntry poolEntry = scoped.Create(UndoKind.Enable);
+		poolEntry.Ids.Add(1);
+		poolEntry.Value = true;
+		UndoEntry runEntry = scoped.Create(UndoKind.Run);
+		runEntry.Ids.Add(2);
+		runEntry.Value = true;
+		scoped.Push(poolEntry);
+		scoped.Push(runEntry);
+		scoped.TryTakeUndo(out UndoEntry inFlightRun);
+		UndoEntry runEntry2 = scoped.Create(UndoKind.Run);
+		runEntry2.Ids.Add(3);
+		runEntry2.Value = false;
+		Check(scoped.Push(runEntry2), "push run entry");
+		Check(scoped.RemoveRunEntries() == 1 && scoped.UndoCount == 1 && scoped.PeekUndo == poolEntry, "restaurant change forgets + Run / - Run only");
+		Check(!scoped.CompleteUndo(inFlightRun) && scoped.RedoCount == 0, "a run result arriving after the restaurant changed is ignored");
+		UndoEntry lateRun = new UndoEntry { Kind = UndoKind.Run, Value = true };
+		lateRun.Ids.Add(9);
+		Check(!scoped.Push(lateRun), "a + Run made before the restaurant changed is not recorded afterwards");
+		scoped.TryTakeUndo(out UndoEntry inFlightPool);
+		Check(scoped.CompleteUndo(inFlightPool) && scoped.RedoCount == 1, "settings entries survive a restaurant change");
+		UndoEntry stale = scoped.Create(UndoKind.Favourite);
+		stale.Ids.Add(4);
+		stale.Value = true;
+		scoped.Clear();
+		Check(scoped.UndoCount == 0 && scoped.RedoCount == 0 && !scoped.Push(stale), "clear (settings now belong to another host) forgets everything, late results too");
 	}
 }

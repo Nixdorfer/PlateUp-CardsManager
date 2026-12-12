@@ -294,6 +294,7 @@ internal sealed class SelfTest : MonoBehaviour
 		ButtonChecks(modal);
 		ModeChecks(modal);
 		yield return ExternalModeCheck(modal);
+		yield return UndoChecks(modal);
 		RunChecks(modal);
 		NetworkChecks();
 		yield return ChannelChecks();
@@ -1198,6 +1199,308 @@ internal sealed class SelfTest : MonoBehaviour
 		{
 			CardsManagerController.OperationCompleted -= listener;
 		}
+	}
+
+	/// <summary>
+	/// Ctrl+Z / Ctrl+Y in the cards window: every kind of operation is undone and redone with its real
+	/// effect (preferences, favourites, mode, the run), the notice says what was undone, a new operation
+	/// clears redo, a filled search box keeps the keys, edits sent through the request channel are undone
+	/// through it too. Everything ends in the state it started in.
+	/// </summary>
+	private IEnumerator UndoChecks(CardsModal modal)
+	{
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		modal.TestSetSearch("");
+		modal.TestClearUndo();
+		Run("undo.hint", delegate
+		{
+			Assert(CMText.Get("status.hint").Contains("Ctrl+Z"), "status hint does not mention Ctrl+Z: " + CMText.Get("status.hint"));
+			return CMText.Get("status.hint");
+		});
+		Run("undo.empty", delegate
+		{
+			modal.TestUndo();
+			Assert(modal.NoticeText == CMText.Get("undo.none"), "notice '" + modal.NoticeText + "'");
+			modal.TestRedo();
+			Assert(modal.NoticeText == CMText.Get("redo.none"), "notice '" + modal.NoticeText + "'");
+			return "";
+		});
+		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u is UnlockCard && u.IsUnlockable) ?? UnlockHelpers.GetDisplayUnlocksEnumerable().First();
+		string key = card.ID.ToString(CultureInfo.InvariantCulture);
+		bool before = UnlockHelpers.GetEnabledState(card);
+		string undonePrefix = CMText.Get("undo.done", "");
+		string redonePrefix = CMText.Get("redo.done", "");
+		Run("undo.toggle", delegate
+		{
+			Assert(modal.TestClick(card.ID), "cell not found");
+			Assert(UnlockHelpers.GetEnabledState(card) == !before, "click did not toggle");
+			Assert(modal.UndoCount == 1 && modal.RedoCount == 0, "stacks " + modal.UndoCount + "/" + modal.RedoCount + " after the click");
+			modal.TestUndo();
+			Assert(UnlockHelpers.GetEnabledState(card) == before && Main.PrefManager.Get<bool>(key) == before, "undo did not restore \"" + key + "\"");
+			Assert(modal.NoticeText.StartsWith(undonePrefix, StringComparison.Ordinal), "notice '" + modal.NoticeText + "'");
+			Assert(modal.UndoCount == 0 && modal.RedoCount == 1, "stacks " + modal.UndoCount + "/" + modal.RedoCount + " after undo");
+			string undone = modal.NoticeText;
+			modal.TestRedo();
+			Assert(UnlockHelpers.GetEnabledState(card) == !before, "redo did not apply again");
+			Assert(modal.NoticeText.StartsWith(redonePrefix, StringComparison.Ordinal), "notice '" + modal.NoticeText + "'");
+			modal.TestUndo();
+			Assert(UnlockHelpers.GetEnabledState(card) == before, "second undo");
+			return undone;
+		});
+		if (UnlockHelpers.GetEnabledState(card) != before)
+		{
+			modal.TestClick(card.ID);
+		}
+		Check("undo.toggle.restored", UnlockHelpers.GetEnabledState(card) == before);
+		Unlock other = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u.ID != card.ID && !CardCatalog.IsFavourite(u.ID));
+		Run("undo.redo-cleared", delegate
+		{
+			Assert(other != null, "no card that is not a favourite");
+			modal.TestClick(card.ID);
+			modal.TestUndo();
+			Assert(modal.RedoCount == 1, "redo " + modal.RedoCount);
+			modal.TestToggleFavourite(other.ID);
+			Assert(CardCatalog.IsFavourite(other.ID), "favourite not set");
+			Assert(modal.RedoCount == 0 && modal.UndoCount == 1, "a new operation should clear redo: " + modal.UndoCount + "/" + modal.RedoCount);
+			modal.TestUndo();
+			Assert(!CardCatalog.IsFavourite(other.ID), "favourite undo");
+			Assert(modal.NoticeText == CMText.Get("undo.done", CMText.Get("notice.fav.off", other.Name)) || modal.NoticeText.StartsWith(undonePrefix, StringComparison.Ordinal), "notice '" + modal.NoticeText + "'");
+			modal.TestRedo();
+			Assert(CardCatalog.IsFavourite(other.ID), "favourite redo");
+			modal.TestUndo();
+			Assert(!CardCatalog.IsFavourite(other.ID), "favourite undo again");
+			return modal.NoticeText;
+		});
+		if (other != null && CardCatalog.IsFavourite(other.ID))
+		{
+			CardCatalog.SetFavourite(other.ID, favourite: false);
+		}
+		Check("undo.state.restored", UnlockHelpers.GetEnabledState(card) == before && (other == null || !CardCatalog.IsFavourite(other.ID)));
+		bool autoBefore = UnlockHelpers.GetAutoAddState(card);
+		Run("undo.autoadd", delegate
+		{
+			Assert(modal.TestToggleAutoAdd(card.ID), "cell not found");
+			Assert(UnlockHelpers.GetAutoAddState(card) == !autoBefore, "auto-add did not toggle");
+			modal.TestUndo();
+			Assert(UnlockHelpers.GetAutoAddState(card) == autoBefore && Main.PrefManager.Get<bool>(key + "_AutoAdd") == autoBefore, "undo did not restore auto-add");
+			modal.TestRedo();
+			Assert(UnlockHelpers.GetAutoAddState(card) == !autoBefore, "redo");
+			modal.TestUndo();
+			return modal.NoticeText;
+		});
+		if (UnlockHelpers.GetAutoAddState(card) != autoBefore)
+		{
+			modal.TestToggleAutoAdd(card.ID);
+		}
+		Check("undo.autoadd.restored", UnlockHelpers.GetAutoAddState(card) == autoBefore);
+		yield return UndoBatchCheck(modal);
+		int mode = Main.PrefManager.Get<int>("Mode");
+		Run("undo.mode", delegate
+		{
+			int next = (mode + 1) % 3;
+			modal.TestSetMode(next);
+			Assert(Main.PrefManager.Get<int>("Mode") == next, "mode not set");
+			modal.TestUndo();
+			Assert(Main.PrefManager.Get<int>("Mode") == mode && modal.HighlightedMode() == mode, "undo did not restore the mode (highlight " + modal.HighlightedMode() + ")");
+			modal.TestRedo();
+			Assert(Main.PrefManager.Get<int>("Mode") == next, "redo");
+			modal.TestUndo();
+			return mode + " -> " + next + " -> " + mode;
+		});
+		if (Main.PrefManager.Get<int>("Mode") != mode)
+		{
+			modal.TestSetMode(mode);
+		}
+		Check("undo.mode.restored", Main.PrefManager.Get<int>("Mode") == mode);
+		// The search box is focused when the window opens: empty it has nothing to undo, so the keys undo
+		// cards; with text in it, Ctrl+Z belongs to the text field.
+		modal.TestFocusSearch("zz");
+		yield return Frames(3);
+		bool blockedWithText = modal.TestUndoKeysBlocked;
+		modal.TestFocusSearch("");
+		yield return Frames(3);
+		bool blockedEmpty = modal.TestUndoKeysBlocked;
+		modal.TestFocusSearch(null);
+		yield return Frames(2);
+		bool blockedNoFocus = modal.TestUndoKeysBlocked;
+		Check("undo.keys.textfield", blockedWithText && !blockedEmpty && !blockedNoFocus, "search with text: " + blockedWithText + ", empty: " + blockedEmpty + ", not focused: " + blockedNoFocus);
+		modal.TestSetSearch("");
+		Run("undo.run.irreversible", delegate
+		{
+			Unlock fixedCard = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => !CardsManagerController.CanUndoUnlock(u, out var _));
+			Unlock removable = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u is UnlockCard && CardsManagerController.CanUndoUnlock(u, out var _));
+			Assert(removable != null, "no removable card");
+			UndoEntry add = new UndoEntry
+			{
+				Kind = UndoKind.Run,
+				Value = true
+			};
+			add.Ids.Add(removable.ID);
+			Assert(!CardsModal.CannotEverApply(add.Inverse()), "undo of + Run of a removable card should be retried, not dropped");
+			if (fixedCard != null)
+			{
+				UndoEntry addFixed = new UndoEntry
+				{
+					Kind = UndoKind.Run,
+					Value = true
+				};
+				addFixed.Ids.Add(fixedCard.ID);
+				Assert(CardsModal.CannotEverApply(addFixed.Inverse()), "undo of + Run of " + fixedCard.Name + " can never work and should be dropped");
+			}
+			UndoEntry gone = new UndoEntry
+			{
+				Kind = UndoKind.Enable
+			};
+			gone.Ids.Add(int.MinValue + 7);
+			Assert(CardsModal.CannotEverApply(gone), "unknown card");
+			return (fixedCard == null) ? "no irreversible card in this game" : ("irreversible: " + fixedCard.Name);
+		});
+		yield return UndoChannelCheck(modal, card);
+		yield return UndoRunCheck(modal);
+		modal.TestClearUndo();
+	}
+
+	/// <summary>Undoing "Enable all" / "Disable all" restores each card's own previous state (mixed states included).</summary>
+	private IEnumerator UndoBatchCheck(CardsModal modal)
+	{
+		List<Unlock> cards = UnlockHelpers.GetDisplayUnlocksEnumerable().Where((Unlock u) => u is Dish).ToList();
+		// Search by id: the window shows that card (plus any card that has the number in its text).
+		Unlock first = cards.FirstOrDefault();
+		if (first == null)
+		{
+			Skip("undo.batch", "no dish");
+			yield break;
+		}
+		modal.TestSetSearch(first.ID.ToString(CultureInfo.InvariantCulture));
+		yield return null;
+		List<int> shown = modal.VisibleIds();
+		Dictionary<int, bool> states = new Dictionary<int, bool>();
+		foreach (int id in shown)
+		{
+			if (UnlockHelpers.TryGetUnlock(id, out var unlock))
+			{
+				states[id] = UnlockHelpers.GetEnabledState(unlock);
+			}
+		}
+		bool target = !UnlockHelpers.GetEnabledState(first);
+		Run("undo.batch", delegate
+		{
+			Assert(shown.Contains(first.ID) && shown.Count <= 20, "search shows " + shown.Count + " cards");
+			int undoBefore = modal.UndoCount;
+			modal.TestBatch(target);
+			Assert(states.Keys.All((int id) => UnlockHelpers.TryGetUnlock(id, out var u) && UnlockHelpers.GetEnabledState(u) == target), "batch did not apply");
+			Assert(modal.UndoCount == undoBefore + 1, "batch not recorded");
+			modal.TestUndo();
+			List<int> wrong = states.Keys.Where((int id) => !UnlockHelpers.TryGetUnlock(id, out var u) || UnlockHelpers.GetEnabledState(u) != states[id]).ToList();
+			Assert(wrong.Count == 0, "not restored: " + string.Join(",", wrong));
+			modal.TestRedo();
+			Assert(states.Keys.All((int id) => UnlockHelpers.TryGetUnlock(id, out var u) && UnlockHelpers.GetEnabledState(u) == target), "redo did not apply");
+			modal.TestUndo();
+			return shown.Count + " card(s), set to " + target + "; " + modal.NoticeText;
+		});
+		foreach (KeyValuePair<int, bool> pair in states)
+		{
+			if (UnlockHelpers.TryGetUnlock(pair.Key, out var unlock) && UnlockHelpers.GetEnabledState(unlock) != pair.Value)
+			{
+				CardPreferenceBatch.Set(new Unlock[1] { unlock }, autoAdd: false, pair.Value);
+			}
+		}
+		Main.BumpSettingsRevision();
+		Check("undo.batch.restored", states.All((KeyValuePair<int, bool> p) => UnlockHelpers.TryGetUnlock(p.Key, out var u) && UnlockHelpers.GetEnabledState(u) == p.Value));
+		modal.TestSetSearch("");
+	}
+
+	/// <summary>
+	/// A client's edits and their undo go through the host request channel. On the host this is checked by
+	/// sending its own edits through the channel (loop-back): the undo entry is recorded only when the host
+	/// answered, and the undo is applied by the host's request handler.
+	/// </summary>
+	private IEnumerator UndoChannelCheck(CardsModal modal, Unlock card)
+	{
+		if (!CardsNet.Available)
+		{
+			Skip("undo.channel", "no request channel");
+			yield break;
+		}
+		modal.TestClearUndo();
+		bool before = UnlockHelpers.GetEnabledState(card);
+		int handled = CardsRequestHandler.Handled;
+		modal.TestViaChannel = true;
+		try
+		{
+			modal.TestClick(card.ID);
+			yield return WaitFor(() => modal.UndoCount == 1, 10f);
+			bool applied = UnlockHelpers.GetEnabledState(card) == !before && modal.UndoCount == 1;
+			modal.TestUndo();
+			yield return WaitFor(() => modal.RedoCount == 1, 10f);
+			bool undone = UnlockHelpers.GetEnabledState(card) == before && modal.RedoCount == 1;
+			Check("undo.channel", applied && undone && CardsRequestHandler.Handled >= handled + 2, "applied=" + applied + " undone=" + undone + " handled=" + (CardsRequestHandler.Handled - handled) + " notice '" + modal.NoticeText + "'");
+		}
+		finally
+		{
+			modal.TestViaChannel = false;
+		}
+		if (UnlockHelpers.GetEnabledState(card) != before)
+		{
+			CardPreferenceBatch.Set(new Unlock[1] { card }, autoAdd: false, before);
+			Main.BumpSettingsRevision();
+		}
+		Check("undo.channel.restored", UnlockHelpers.GetEnabledState(card) == before);
+		modal.TestClearUndo();
+	}
+
+	/// <summary>
+	/// In a restaurant: "+ Run" from the window, Ctrl+Z takes the card out again ("delivered appliances
+	/// stay"), Ctrl+Y adds it back, Ctrl+Z removes it (the run ends as it started).
+	/// </summary>
+	private IEnumerator UndoRunCheck(CardsModal modal)
+	{
+		if (GameInfo.CurrentScene != SceneType.Kitchen)
+		{
+			Skip("undo.run", "not in a restaurant (scene " + GameInfo.CurrentScene + ")");
+			yield break;
+		}
+		Unlock card = UnlockHelpers.GetDisplayUnlocksEnumerable().FirstOrDefault((Unlock u) => u is UnlockCard && u.IsUnlockable && (u.Requires == null || u.Requires.Count == 0) && CardsManagerController.CanUndoUnlock(u, out var _) && CardsManagerController.CanBeAddedToRun(u.ID, out var _));
+		if (card == null)
+		{
+			Skip("undo.run", "no card that can be both added and removed");
+			yield break;
+		}
+		int id = card.ID;
+		modal.TestClearUndo();
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		yield return Seconds(1f);
+		modal.TestChangeRun(id);
+		yield return WaitFor(() => modal.UndoCount == 1 && !CardsNet.IsPending(id), 30f);
+		bool added = CardCatalog.ReadActiveIds().Contains(id);
+		Check("undo.run.add", added && modal.UndoCount == 1, card.Name + " (" + id + "): " + modal.NoticeText);
+		if (!added)
+		{
+			yield break;
+		}
+		yield return Seconds(1f);
+		modal.TestUndo();
+		yield return WaitFor(() => modal.RedoCount == 1 && !CardsNet.IsPending(id), 30f);
+		bool removed = !CardCatalog.ReadActiveIds().Contains(id);
+		string notice = modal.NoticeText;
+		Check("undo.run.undo", removed && modal.RedoCount == 1 && notice.StartsWith(CMText.Get("undo.done", ""), StringComparison.Ordinal) && notice.Contains(CMText.Get("undo.run.parcels")), "notice '" + notice + "'");
+		if (!removed)
+		{
+			yield break;
+		}
+		yield return Seconds(1f);
+		modal.TestRedo();
+		yield return WaitFor(() => modal.UndoCount == 1 && !CardsNet.IsPending(id), 30f);
+		bool readded = CardCatalog.ReadActiveIds().Contains(id);
+		Check("undo.run.redo", readded && modal.UndoCount == 1, "notice '" + modal.NoticeText + "'");
+		if (readded)
+		{
+			yield return Seconds(1f);
+			modal.TestUndo();
+			yield return WaitFor(() => modal.RedoCount == 1 && !CardsNet.IsPending(id), 30f);
+		}
+		Check("undo.run.restored", !CardCatalog.ReadActiveIds().Contains(id), "card still in the run");
+		modal.TestClearUndo();
 	}
 
 	private static string Describe(CardsResult result)

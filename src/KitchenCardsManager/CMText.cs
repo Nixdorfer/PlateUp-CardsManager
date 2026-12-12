@@ -108,7 +108,7 @@ internal static class CMText
 		["availability"] = new Translation("Card availability", "卡片启用状态"),
 		["status.count"] = new Translation("Showing {0} / {1} cards", "显示 {0} / {1} 张卡片"),
 		["status.search"] = new Translation("{0} results for \"{1}\"", "搜索「{1}」：{0} 个结果"),
-		["status.hint"] = new Translation("Click: enable / disable · Right-click or ☆: favourite · F7 / Esc: close", "点击：启用/禁用 · 右键或 ☆：收藏 · F7 / Esc：关闭"),
+		["status.hint"] = new Translation("Click: enable / disable · Right-click or ☆: favourite · Ctrl+Z / Ctrl+Y: undo / redo · F7 / Esc: close", "点击：启用/禁用 · 右键或 ☆：收藏 · Ctrl+Z / Ctrl+Y：撤销/重做 · F7 / Esc：关闭"),
 		["status.client"] = new Translation("The host does not run this Cards Manager version: changes here stay on this computer, and only the host's settings affect card choices.", "房主没有安装相同版本的卡片管理器：这里的修改只保存在本机，只有房主的设置会影响抽卡。"),
 		["status.shared"] = new Translation("Shared with the host: every player edits the same card settings.", "与房主同步：所有玩家编辑的是同一份卡片设置。"),
 		["net.unavailable"] = new Translation("Cannot reach the host's Cards Manager right now. Try again in a moment.", "暂时无法连接房主的卡片管理器，请稍后重试。"),
@@ -141,7 +141,17 @@ internal static class CMText
 		["save.failed.restore"] = new Translation("Settings could not be saved or fully restored. Check that the preferences file is writable.", "无法保存或完整恢复设置，请检查配置文件是否可写。"),
 		["notice.mode"] = new Translation("Mode: {0}", "模式：{0}"),
 		["notice.fav.on"] = new Translation("Added to favourites: {0}", "已收藏：{0}"),
-		["notice.fav.off"] = new Translation("Removed from favourites: {0}", "已取消收藏：{0}")
+		["notice.fav.off"] = new Translation("Removed from favourites: {0}", "已取消收藏：{0}"),
+		["undo.done"] = new Translation("Undone: {0}", "已撤销：{0}"),
+		["redo.done"] = new Translation("Redone: {0}", "已重做：{0}"),
+		["undo.failed"] = new Translation("Cannot undo: {0}", "无法撤销：{0}"),
+		["redo.failed"] = new Translation("Cannot redo: {0}", "无法重做：{0}"),
+		["undo.none"] = new Translation("Nothing to undo", "没有可撤销的操作"),
+		["redo.none"] = new Translation("Nothing to redo", "没有可重做的操作"),
+		["undo.dropped"] = new Translation(" — removed from the undo history", " — 已从撤销记录中移除"),
+		["undo.cards"] = new Translation("{0}: {1} cards · {2}", "{0}：{1} 张 · {2}"),
+		["run.pending"] = new Translation("An operation is already pending for {0}", "此卡片已有操作等待完成：{0}"),
+		["undo.run.parcels"] = new Translation(" (delivered appliances stay)", "（已送达的家具保留）")
 	};
 
 	private static readonly HashSet<string> MissingKeys = new HashSet<string>(StringComparer.Ordinal);

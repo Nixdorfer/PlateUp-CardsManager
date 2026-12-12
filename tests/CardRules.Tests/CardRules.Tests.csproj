@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Offline checks for the pure helpers of the cards window, the request channel codec and the essentials planner (no game assemblies needed). Run: dotnet run -c Release -->
+  <!-- Offline checks for the pure helpers of the cards window, the request channel codec, the essentials planner and the undo history (no game assemblies needed). Run: dotnet run -c Release -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -13,5 +13,6 @@
     <Compile Include="..\..\src\KitchenCardsManager.Modal\CategorySnapshot.cs" Link="CategorySnapshot.cs" />
     <Compile Include="..\..\src\KitchenCardsManager.Modal\CardGreyscale.cs" Link="CardGreyscale.cs" />
     <Compile Include="..\..\src\KitchenCardsManager.Helpers\EssentialsPlanner.cs" Link="EssentialsPlanner.cs" />
+    <Compile Include="..\..\src\KitchenCardsManager.Modal\CardsUndo.cs" Link="CardsUndo.cs" />
   </ItemGroup>
 </Project>
