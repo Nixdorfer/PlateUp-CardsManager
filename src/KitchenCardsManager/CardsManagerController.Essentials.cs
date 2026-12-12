@@ -505,6 +505,96 @@ public partial class CardsManagerController
 		return ActiveController.GetPostTiles();
 	}
 
+	/// <summary>Self-test: the restaurant is open (day time).</summary>
+	internal static bool TestIsDay()
+	{
+		return ActiveController != null && ActiveController.World.IsCreated && ActiveController.Has<SIsDayTime>();
+	}
+
+	internal static int TestDay()
+	{
+		return (ActiveController != null && ActiveController.World.IsCreated) ? ActiveController.GetOrDefault<SDay>().Day : -1;
+	}
+
+	/// <summary>Self-test: starts the day the way the game's "everyone ready" does (StartNewDay.STriggerStartDay).</summary>
+	internal static void TestTriggerStartDay()
+	{
+		if (ActiveController != null && ActiveController.World.IsCreated)
+		{
+			ActiveController.Set<StartNewDay.STriggerStartDay>();
+		}
+	}
+
+	/// <summary>Self-test: why StartNewDay does not start the day.</summary>
+	internal static string TestDayBlockers()
+	{
+		CardsManagerController c = ActiveController;
+		if (c == null || !c.World.IsCreated)
+		{
+			return "no restaurant";
+		}
+		string warnings = "none";
+		if (c.HasSingleton<SStartDayWarnings>())
+		{
+			SStartDayWarnings w = c.GetSingleton<SStartDayWarnings>();
+			warnings = "post=" + w.PostUnopened + " table=" + w.TableSize + " ready=" + w.PlayersNotReady + " oneTable=" + w.MoreThanOneTable + " popups=" + w.PopupsOpen + " selling=" + w.SellingRequiredAppliance;
+		}
+		return "trigger=" + c.Has<StartNewDay.STriggerStartDay>() + " paused=" + c.Time.IsPaused + " recalc=" + c.GetEntityQuery(typeof(CRequireStartDayWarningRecalculation)).CalculateEntityCount() + " held=" + c.GetEntityQuery(typeof(CHeldAppliance)).CalculateEntityCount() + " preventPost=" + c.GetEntityQuery(typeof(CPreventStartDayPost)).CalculateEntityCount() + " gameOver=" + c.HasSingleton<SGameOver>() + " unlockSelectPopups=" + c.GetEntityQuery(new QueryHelper().Any(typeof(CUnlockSelectPopup), typeof(CUnlockSelectPopupResult))).CalculateEntityCount() + " popups=" + c.GetEntityQuery(typeof(CPopup)).CalculateEntityCount() + " warnings: " + warnings;
+	}
+
+	/// <summary>
+	/// Self-test only (a throw-away run): takes every appliance with a cleaning process out of the kitchen,
+	/// so a card added afterwards needs a sink the game would only grant at night. Returns how many went.
+	/// </summary>
+	internal static int TestRemoveCleaning()
+	{
+		CardsManagerController c = ActiveController;
+		if (c == null || !c.World.IsCreated)
+		{
+			return 0;
+		}
+		int removed = 0;
+		EntityQuery query = c.GetEntityQuery(typeof(CAppliance));
+		using (NativeArray<Entity> entities = query.ToEntityArray(Allocator.Temp))
+		{
+			foreach (Entity entity in entities)
+			{
+				if (!c.Require<CAppliance>(entity, out CAppliance appliance) || !GameData.Main.TryGet<Appliance>(appliance.ID, out var data) || data.Processes == null)
+				{
+					continue;
+				}
+				if (data.Processes.Any((Appliance.ApplianceProcesses p) => p.Validity != ProcessValidity.DoesNotRegister && p.Process != null && AssetReference.MustHaveOneOfProcesses.Contains(p.Process.ID)))
+				{
+					c.EntityManager.DestroyEntity(entity);
+					removed++;
+				}
+			}
+		}
+		return removed;
+	}
+
+	/// <summary>The front door tile, or zero when there is no restaurant.</summary>
+	internal static Vector3 TestFrontDoor()
+	{
+		if (ActiveController == null || !ActiveController.World.IsCreated || !ActiveController.BindRestaurantContext())
+		{
+			return Vector3.zero;
+		}
+		return ActiveController.GetFrontDoor();
+	}
+
+	/// <summary>Where an entity (a parcel) stands.</summary>
+	internal static bool TestPosition(Entity entity, out Vector3 position)
+	{
+		position = Vector3.zero;
+		if (ActiveController == null || !ActiveController.World.IsCreated || !ActiveController.EntityManager.Exists(entity) || !ActiveController.Require<CPosition>(entity, out CPosition p))
+		{
+			return false;
+		}
+		position = p.Position;
+		return true;
+	}
+
 	/// <summary>Removes parcels the self-test caused (they are not opened, so nothing else refers to them).</summary>
 	internal static int TestDestroy(IEnumerable<Entity> entities)
 	{

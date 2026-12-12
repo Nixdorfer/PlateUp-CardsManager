@@ -300,7 +300,8 @@ internal sealed class SelfTest : MonoBehaviour
 		yield return EssentialsChecks();
 		yield return PictureChecks(modal);
 		yield return DisabledLookChecks(modal);
-		yield return Screenshots(modal);
+		yield return SnapshotScreenshots(CardsModal.Instance);
+		yield return Screenshots(CardsModal.Instance);
 		CardsModal.Close();
 		yield return Frames(2);
 		Check("modal.close", !CardsModal.IsOpen);
@@ -758,6 +759,65 @@ internal sealed class SelfTest : MonoBehaviour
 	}
 
 	/// <summary>
+	/// Screenshots for the stable Enabled list: a card disabled in Enabled keeps its cell (× badge, grey
+	/// picture) until Enabled is entered again. Uses the first card of the grid so it is on screen.
+	/// </summary>
+	private IEnumerator SnapshotScreenshots(CardsModal modal)
+	{
+		Localisation.CurrentLocale = Locale.ChineseSimplified;
+		yield return Frames(3);
+		modal = CardsModal.Instance;
+		modal.TestSetSearch("");
+		modal.TestSelectCategory(CardsModal.CategoryEnabled);
+		// The first cell of the grid, so the screenshot shows it.
+		int id = modal.VisibleIds().FirstOrDefault((int i) => UnlockHelpers.TryGetUnlock(i, out var u) && u.IsUnlockable && UnlockHelpers.GetEnabledState(u));
+		if (id == 0 || !UnlockHelpers.TryGetUnlock(id, out var card))
+		{
+			Skip("snapshot.screenshot", "no enabled card at the top of Enabled");
+			yield break;
+		}
+		int visible = modal.VisibleCount;
+		bool changed = modal.TestClick(id);
+		float end = Time.realtimeSinceStartup + 15f;
+		while (Time.realtimeSinceStartup < end && (modal.GreyPicturesQueued > 0 || modal.PicturesQueued > 0))
+		{
+			yield return null;
+		}
+		yield return Frames(2);
+		bool ok = false;
+		string message = "";
+		string kept = "modal_enabled_disabled_kept.png";
+		yield return modal.CaptureTo(Path.Combine(OutputDirectory, kept), delegate(bool success, string result)
+		{
+			ok = success;
+			message = result;
+		});
+		modal.TestCellLook(id, out var grey, out var _, out var _, out var _, out var _, out var _, out var _);
+		bool stillListed = modal.SnapshotActive && modal.VisibleIds().Contains(id) && modal.VisibleCount == visible;
+		Check("snapshot.screenshot.kept", changed && ok && stillListed && !UnlockHelpers.GetEnabledState(card) && grey && modal.CellBadges(id).StartsWith("×", StringComparison.Ordinal), "card " + id + " (" + CardRules.StripRichText(UnlockHelpers.GetDisplayName(card)) + ") disabled in Enabled: listed=" + stillListed + ", grey=" + grey + ", badges " + modal.CellBadges(id) + ", " + visible + " cells; " + message);
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		modal.TestSelectCategory(CardsModal.CategoryEnabled);
+		yield return Frames(2);
+		ok = false;
+		string gone = "modal_enabled_reentered.png";
+		yield return modal.CaptureTo(Path.Combine(OutputDirectory, gone), delegate(bool success, string result)
+		{
+			ok = success;
+			message = result;
+		});
+		Check("snapshot.screenshot.reentered", ok && !modal.VisibleIds().Contains(id) && modal.VisibleCount == visible - 1, "after re-entering Enabled: " + modal.VisibleCount + " cells, card listed=" + modal.VisibleIds().Contains(id) + "; " + message);
+		if (changed && !UnlockHelpers.GetEnabledState(card))
+		{
+			CardPreferenceBatch.Set(new Unlock[1] { card }, autoAdd: false, value: true);
+			Main.BumpSettingsRevision();
+		}
+		modal.TestSelectCategory(CardsModal.CategoryAll);
+		Localisation.CurrentLocale = Locale.English;
+		yield return Frames(3);
+		Check("snapshot.screenshot.restored", UnlockHelpers.GetEnabledState(card));
+	}
+
+	/// <summary>
 	/// Disabled cells: grey picture, but the kind colour stays (card face frame / title outline, frame
 	/// around icon pictures, outline of the name).
 	/// </summary>
@@ -863,7 +923,12 @@ internal sealed class SelfTest : MonoBehaviour
 				bool hasIngredients = dish.MinimumIngredients != null && dish.MinimumIngredients.Any((Item i) => i != null);
 				if (hasProcessAppliance)
 				{
-					Assert(plan.Any((EssentialsPlanner.Delivery d) => d.Kind == EssentialsPlanner.DeliveryKind.Appliance), dish.Name + ": required processes but no appliance in an empty kitchen");
+					// Like the game's HandleNewDish, an appliance that is also an ingredient's provider arrives once,
+					// as that ingredient's parcel.
+					HashSet<int> enabling = new HashSet<int>(from p in dish.RequiredProcesses
+						where p != null && p.BasicEnablingAppliance != null
+						select p.BasicEnablingAppliance.ID);
+					Assert(plan.Any((EssentialsPlanner.Delivery d) => d.Kind == EssentialsPlanner.DeliveryKind.Appliance || enabling.Contains(d.ApplianceId)), dish.Name + ": required processes but no appliance in an empty kitchen");
 				}
 				if (hasIngredients)
 				{
@@ -892,40 +957,142 @@ internal sealed class SelfTest : MonoBehaviour
 			}
 			return (lines.Count == 0) ? "no dish in this run" : string.Join("; ", lines);
 		});
+		Entity posted = default(Entity);
+		Vector3 postedAt = Vector3.zero;
 		Run("essentials.post", delegate
 		{
 			List<Vector3> tiles = CardsManagerController.TestPostTiles();
-			Assert(CardsManagerController.TestPost(AssetReference.Sink, out var entity, out var tile, out var door), "parcel not created");
-			try
+			bool created = CardsManagerController.TestPost(AssetReference.Sink, out var entity, out var tile, out var door);
+			posted = entity;
+			postedAt = tile;
+			Assert(created, "parcel not created");
 			{
 				bool onPostTile = tiles.Any((Vector3 t) => Mathf.RoundToInt(t.x) == Mathf.RoundToInt(tile.x) && Mathf.RoundToInt(t.z) == Mathf.RoundToInt(tile.z));
 				Assert(onPostTile || (Mathf.Abs(tile.z - door.z) <= 3f && Mathf.Abs(tile.x - door.x) <= 1f), "parcel at " + tile + " is neither on a post tile nor by the door " + door);
 				Assert(Mathf.RoundToInt(tile.x) != Mathf.RoundToInt(door.x) || Mathf.RoundToInt(tile.z) != Mathf.RoundToInt(door.z), "parcel blocks the door");
 				return "parcel at " + tile + ", front door " + door + ", " + tiles.Count + " post tiles";
 			}
-			finally
-			{
-				CardsManagerController.TestDestroy(new Entity[1] { entity });
-			}
 		});
+		if (posted != default(Entity))
+		{
+			yield return Seconds(1f);
+			yield return CaptureWorld("essentials_post_door.png", Vector3.Lerp(postedAt, CardsManagerController.TestFrontDoor(), 0.5f));
+			CardsManagerController.TestDestroy(new Entity[1] { posted });
+			yield return Frames(2);
+		}
 		if (!HasArgument(StartRunArgument))
 		{
 			Skip("essentials.add", "adds a dish to the run: only in a restaurant the self-test started itself (" + StartRunArgument + ")");
 			yield break;
 		}
+		// Preparation (night, the phase a run starts in): the game's own HandleNewDish already posts most of it.
 		HashSet<int> current = CardCatalog.ReadActiveIds();
-		List<Dish> candidates = dishes.Where((Dish d) => d.IsUnlockable && !current.Contains(d.ID) && (d.Requires == null || d.Requires.All((Unlock r) => r != null && current.Contains(r.ID))) && CardsManagerController.CanUndoUnlock(d, out var _) && CardsManagerController.CanBeAddedToRun(d.ID, out var _)).ToList();
+		List<Dish> candidates = dishes.Where((Dish d) => Addable(d, current)).ToList();
 		Dish chosen = candidates.FirstOrDefault((Dish d) => CardsManagerController.TestPlan(d, emptyKitchen: false)?.Count > 0) ?? candidates.FirstOrDefault();
 		if (chosen == null)
 		{
 			Skip("essentials.add", "no dish that can be both added and removed");
+		}
+		else
+		{
+			yield return AddWithEssentials("essentials.add", chosen, "essentials_door.png", "essentials_view.png", expectOwn: false);
+		}
+		yield return DayEssentialsChecks();
+	}
+
+	private static bool Addable(Unlock u, HashSet<int> current)
+	{
+		return u.IsUnlockable && !current.Contains(u.ID) && (u.Requires == null || u.Requires.All((Unlock r) => r != null && current.Contains(r.ID))) && CardsManagerController.CanUndoUnlock(u, out var _) && CardsManagerController.CanBeAddedToRun(u.ID, out var _);
+	}
+
+	/// <summary>
+	/// What only this mod delivers for a card (the game posts process appliances and ingredients itself,
+	/// but the sink, per-customer providers and a bigger table only at night).
+	/// </summary>
+	private static List<EssentialsPlanner.Delivery> ModOnly(Unlock unlock)
+	{
+		List<EssentialsPlanner.Delivery> plan = CardsManagerController.TestPlan(unlock, emptyKitchen: false) ?? new List<EssentialsPlanner.Delivery>();
+		HashSet<int> vanilla = new HashSet<int>();
+		if (unlock is Dish dish && dish.RequiredProcesses != null)
+		{
+			foreach (Process process in dish.RequiredProcesses)
+			{
+				GameDataObject enabling = process?.BasicEnablingAppliance;
+				if (enabling != null)
+				{
+					vanilla.Add(enabling.ID);
+					if (enabling is Appliance appliance && appliance.WeakVariant != null)
+					{
+						vanilla.Add(appliance.WeakVariant.ID);
+					}
+				}
+			}
+		}
+		return plan.Where((EssentialsPlanner.Delivery d) => d.Kind == EssentialsPlanner.DeliveryKind.Appliance && !vanilla.Contains(d.Id)).ToList();
+	}
+
+	/// <summary>
+	/// During the day the game does not grant the sink / plates / per-customer items / bigger table: a card
+	/// added then gets them from this mod, at the front door.
+	/// </summary>
+	private IEnumerator DayEssentialsChecks()
+	{
+		if (!CardsManagerController.TestIsDay())
+		{
+			Log("INFO before starting the day: " + CardsManagerController.TestDayBlockers());
+			CardsManagerController.TestTriggerStartDay();
+			yield return WaitFor(CardsManagerController.TestIsDay, 30f);
+		}
+		bool day = CardsManagerController.TestIsDay();
+		string prefix = "essentials.day";
+		if (!day)
+		{
+			// The run's opening card popup (an unlock-select popup) keeps the game from starting the day
+			// without a real player. Then the same card is added at night instead: the game's own
+			// GrantNecessaryAppliances runs too, so this checks that the two never deliver the same thing twice.
+			Skip("essentials.day", "the day did not start: " + CardsManagerController.TestDayBlockers() + "; testing the same at night (essentials.own)");
+			prefix = "essentials.own";
+		}
+		else
+		{
+			Log("INFO day started (day " + CardsManagerController.TestDay() + ")");
+			yield return Seconds(3f);
+		}
+		HashSet<int> current = CardCatalog.ReadActiveIds();
+		List<Unlock> candidates = UnlockHelpers.GetDisplayUnlocksEnumerable().Where((Unlock u) => (u is Dish || u is UnlockCard) && Addable(u, current)).ToList();
+		Unlock chosen = candidates.FirstOrDefault((Unlock u) => ModOnly(u).Count > 0);
+		if (chosen == null && day)
+		{
+			// This kitchen already has everything the game grants at night. In this throw-away run, take the
+			// sink away: a dish that needs washing up added now must get a new one from this mod.
+			int removed = CardsManagerController.TestRemoveCleaning();
+			yield return Frames(3);
+			Log("INFO " + prefix + ": took " + removed + " sink(s) out of the kitchen");
+			chosen = candidates.FirstOrDefault((Unlock u) => ModOnly(u).Count > 0);
+		}
+		Log("INFO " + prefix + ": " + candidates.Count + " addable card(s), " + candidates.Count((Unlock u) => ModOnly(u).Count > 0) + " need something only this mod delivers by day");
+		if (chosen == null)
+		{
+			Skip(prefix, "no addable card needs a sink / plates / per-customer item / bigger table this kitchen lacks");
 			yield break;
 		}
+		yield return AddWithEssentials(prefix, chosen, prefix.Replace('.', '_') + "_door.png", prefix.Replace('.', '_') + "_view.png", expectOwn: day);
+	}
+
+	/// <summary>
+	/// Another player's "+ Run" for <paramref name="chosen" />: the request a client sends, handed to the host's
+	/// request handler as the channel would deliver it, then everything missing must be at the front door.
+	/// </summary>
+	private IEnumerator AddWithEssentials(string prefix, Unlock chosen, string doorShot, string viewShot, bool expectOwn)
+	{
 		List<EssentialsPlanner.Delivery> expected = CardsManagerController.TestPlan(chosen, emptyKitchen: false) ?? new List<EssentialsPlanner.Delivery>();
+		List<EssentialsPlanner.Delivery> own = ModOnly(chosen);
+		Log("INFO " + prefix + ": " + chosen.Name + " (" + chosen.ID + "), missing now: " + CMText.Resolve(string.Join(", ", expected.Select((EssentialsPlanner.Delivery d) => CardsManagerController.ApplianceName(d.ApplianceId)))) + "; only this mod grants: " + CMText.Resolve(string.Join(", ", own.Select((EssentialsPlanner.Delivery d) => CardsManagerController.ApplianceName(d.ApplianceId)))));
 		int id = chosen.ID;
 		bool? completed = null;
 		string completion = "";
-		Action<int, bool, string> listener = delegate(int doneId, bool ok, string message)
+		bool? completedLocal = null;
+		Action<int, bool, string> rawListener = delegate(int doneId, bool ok, string message)
 		{
 			if (doneId == id)
 			{
@@ -933,25 +1100,104 @@ internal sealed class SelfTest : MonoBehaviour
 				completion = message;
 			}
 		};
-		CardsManagerController.OperationCompleted += listener;
+		Action<int, bool, string> localListener = delegate(int doneId, bool ok, string message)
+		{
+			if (doneId == id)
+			{
+				completedLocal = ok;
+			}
+		};
+		CardsManagerController.OperationCompletedRaw += rawListener;
+		CardsManagerController.OperationCompleted += localListener;
 		List<Entity> delivered = new List<Entity>();
 		try
 		{
-			string queued;
-			bool ok2 = CardsManagerController.AddProgressionUnlock(id, out queued);
-			Check("essentials.add.queued", ok2, CMText.Resolve(queued));
-			if (!ok2)
+			// World.All refuses LINQ (boxing guard): index it.
+			CardsRequestHandler handler = null;
+			for (int w = 0; w < World.All.Count && handler == null; w++)
+			{
+				if (CardsNet.Simulates(World.All[w]))
+				{
+					handler = World.All[w].GetExistingSystem<CardsRequestHandler>();
+				}
+			}
+			if (handler == null)
+			{
+				Check(prefix + ".queued", ok: false, "no host request handler");
+				yield break;
+			}
+			int handledBefore = CardsRequestHandler.Handled;
+			handler.HandleStateUpdate(default(ViewIdentifier), new NameplateView.ResponseData
+			{
+				NewName = CardsChannelCodec.Encode(new CardsRequest
+				{
+					Op = CardsRequest.OpRunAdd,
+					RequestId = "selftestclient:" + prefix,
+					Sender = "selftestclient",
+					Ids = { id }
+				})
+			});
+			yield return WaitFor(() => CardsRequestHandler.Handled > handledBefore, 10f);
+			bool queuedOk = CardsRequestHandler.IsRemoteOperation(id) || completed.HasValue;
+			Check(prefix + ".queued", queuedOk, "a client's \"+ Run\" for " + chosen.Name + " (" + id + ") handled by the host, remote=" + CardsRequestHandler.IsRemoteOperation(id));
+			if (!queuedOk)
 			{
 				yield break;
 			}
 			yield return WaitFor(() => completed.HasValue, 30f);
 			delivered.AddRange(CardsManagerController.LastDeliveryEntities);
-			Check("essentials.add.applied", completed == true && CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? completion : "no completion");
+			Check(prefix + ".applied", completed == true && CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? Bilingual.Resolve(completion, chinese: false) : "no completion");
+			Check(prefix + ".result-to-requester", completedLocal == null && !CardsRequestHandler.IsRemoteOperation(id), "the result goes to the requesting client only (host's own notice raised: " + completedLocal.HasValue + ")");
 			yield return Frames(3);
 			List<EssentialsPlanner.Delivery> after = CardsManagerController.TestPlan(chosen, emptyKitchen: false) ?? new List<EssentialsPlanner.Delivery>();
-			Check("essentials.add.complete", after.Count == 0, "missing before: " + expected.Count + ", still missing: " + string.Join(", ", after.Select((EssentialsPlanner.Delivery d) => d.ToString())));
-			Check("essentials.add.no-duplicates", delivered.Count <= expected.Count, "planned " + expected.Count + ", posted " + delivered.Count + " (" + CMText.Resolve(string.Join(", ", CardsManagerController.LastDeliveryNames)) + "), by this mod " + CardsManagerController.LastDeliveryOwnCount);
-			Check("essentials.add.message", delivered.Count == 0 || completion.Contains(CMText.Choose("delivered to the front door", "已送到门口")), completion);
+			Check(prefix + ".complete", after.Count == 0, "missing before: " + expected.Count + ", still missing: " + string.Join(", ", after.Select((EssentialsPlanner.Delivery d) => d.ToString())));
+			Check(prefix + ".no-duplicates", delivered.Count <= expected.Count, "planned " + expected.Count + ", posted " + delivered.Count + " (" + CMText.Resolve(string.Join(", ", CardsManagerController.LastDeliveryNames)) + "), by this mod " + CardsManagerController.LastDeliveryOwnCount);
+			if (expectOwn)
+			{
+				Check(prefix + ".own", CardsManagerController.LastDeliveryOwnCount >= own.Count && own.Count > 0, "this mod posted " + CardsManagerController.LastDeliveryOwnCount + ", expected at least " + own.Count);
+			}
+			string english = Bilingual.Resolve(completion, chinese: false);
+			string chinese = Bilingual.Resolve(completion, chinese: true);
+			Check(prefix + ".message", delivered.Count == 0 || (english.Contains("delivered to the front door") && chinese.Contains("已送到门口")), english + " / " + chinese);
+			List<Vector3> postTiles = CardsManagerController.TestPostTiles();
+			Vector3 door = CardsManagerController.TestFrontDoor();
+			List<string> where = new List<string>();
+			bool atDoor = true;
+			Vector3 centre = door;
+			int placed = 0;
+			foreach (Entity parcel in delivered)
+			{
+				if (!CardsManagerController.TestPosition(parcel, out var p))
+				{
+					continue;
+				}
+				bool onPost = postTiles.Any((Vector3 t) => Mathf.RoundToInt(t.x) == Mathf.RoundToInt(p.x) && Mathf.RoundToInt(t.z) == Mathf.RoundToInt(p.z));
+				bool near = Mathf.Abs(p.x - door.x) <= 4f && Mathf.Abs(p.z - door.z) <= 4f;
+				atDoor &= onPost || near;
+				centre = (placed == 0) ? p : (centre + p);
+				placed++;
+				where.Add("(" + p.x.ToString("0") + "," + p.z.ToString("0") + ")" + (onPost ? "" : "!"));
+			}
+			if (placed > 0)
+			{
+				centre /= placed;
+			}
+			string doorText = "front door (" + door.x.ToString("0") + "," + door.z.ToString("0") + "), parcels still unopened " + placed + "/" + delivered.Count + " at " + string.Join(" ", where);
+			if (delivered.Count > 0 && placed == 0 && !expectOwn)
+			{
+				// At night the game itself opens / places the parcels it posts (and AutoOpenEnvelopes opens ingredient parcels).
+				Skip(prefix + ".at-door", doorText + " (already opened)");
+			}
+			else
+			{
+				Check(prefix + ".at-door", delivered.Count == 0 || (placed > 0 && atDoor), doorText);
+			}
+			if (delivered.Count > 0)
+			{
+				yield return Seconds(1.5f);
+				yield return CaptureWorld(doorShot, Vector3.Lerp(centre, door, 0.5f));
+				yield return CaptureWorld(viewShot, null);
+			}
 			yield return Seconds(1f);
 			completed = null;
 			string queued2;
@@ -959,11 +1205,12 @@ internal sealed class SelfTest : MonoBehaviour
 			{
 				yield return WaitFor(() => completed.HasValue, 30f);
 			}
-			Check("essentials.add.removed", !CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? completion : CMText.Resolve(queued2));
+			Check(prefix + ".removed", !CardCatalog.ReadActiveIds().Contains(id), completed.HasValue ? Bilingual.Resolve(completion, chinese: false) : CMText.Resolve(queued2));
 		}
 		finally
 		{
-			CardsManagerController.OperationCompleted -= listener;
+			CardsManagerController.OperationCompletedRaw -= rawListener;
+			CardsManagerController.OperationCompleted -= localListener;
 			int removed = CardsManagerController.TestDestroy(delivered);
 			Log("INFO removed " + removed + " parcel(s) the self-test caused");
 		}
@@ -1292,6 +1539,64 @@ internal sealed class SelfTest : MonoBehaviour
 			message = result;
 		});
 		Check("screenshot " + fileName, ok && File.Exists(Path.Combine(OutputDirectory, fileName)), message);
+	}
+
+	/// <summary>
+	/// Offscreen render of the restaurant (ScreenCapture does not work over remote desktop): the game
+	/// camera, or a camera looking down at <paramref name="focus" /> from close by.
+	/// </summary>
+	private IEnumerator CaptureWorld(string fileName, Vector3? focus)
+	{
+		yield return new WaitForEndOfFrame();
+		Run("screenshot " + fileName, delegate
+		{
+			Camera main = Camera.main ?? UnityEngine.Object.FindObjectsOfType<Camera>().Where((Camera c) => c.enabled && c.targetTexture == null).OrderByDescending((Camera c) => c.depth).FirstOrDefault();
+			Assert(main != null, "no camera");
+			Camera camera = main;
+			GameObject temporary = null;
+			RenderTexture old = main.targetTexture;
+			RenderTexture rt = new RenderTexture(1280, 720, 24);
+			try
+			{
+				if (focus.HasValue)
+				{
+					temporary = new GameObject("Cards Manager self-test world camera");
+					camera = temporary.AddComponent<Camera>();
+					camera.CopyFrom(main);
+					camera.enabled = false;
+					camera.orthographic = false;
+					camera.fieldOfView = 45f;
+					camera.nearClipPlane = 0.3f;
+					camera.farClipPlane = 200f;
+					camera.transform.position = focus.Value + new Vector3(0f, 10f, -7f);
+					camera.transform.LookAt(focus.Value);
+				}
+				camera.targetTexture = rt;
+				camera.aspect = 1280f / 720f;
+				camera.Render();
+				RenderTexture.active = rt;
+				Texture2D image = new Texture2D(1280, 720, TextureFormat.RGB24, mipChain: false);
+				image.ReadPixels(new Rect(0f, 0f, 1280f, 720f), 0, 0);
+				image.Apply();
+				RenderTexture.active = null;
+				File.WriteAllBytes(Path.Combine(OutputDirectory, fileName), image.EncodeToPNG());
+				int distinct = image.GetPixels32().Where((Color32 p, int i) => i % 997 == 0).Select((Color32 p) => (p.r << 16) | (p.g << 8) | p.b).Distinct().Count();
+				UnityEngine.Object.Destroy(image);
+				Assert(distinct > 8, "blank image (" + distinct + " colours)");
+				return "camera " + main.name + (focus.HasValue ? (", close-up at " + focus.Value) : "") + ", " + distinct + " sampled colours";
+			}
+			finally
+			{
+				camera.targetTexture = (camera == main) ? old : null;
+				RenderTexture.active = null;
+				if (temporary != null)
+				{
+					UnityEngine.Object.Destroy(temporary);
+				}
+				rt.Release();
+				UnityEngine.Object.Destroy(rt);
+			}
+		});
 	}
 
 	// ---------------------------------------------------------------- reaching a restaurant
