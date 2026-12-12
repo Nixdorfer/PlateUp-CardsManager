@@ -679,8 +679,8 @@ internal sealed class SelfTest : MonoBehaviour
 		Check("pictures.rendered", modal.RenderedPictureCount > 0, modal.RenderedPictureCount + "/" + modal.CellCount + " pictures (" + modal.CardFacePictureCount + " card faces), queue " + modal.PicturesQueued + (string.IsNullOrEmpty(CardPictures.LastError) ? "" : (", last error: " + CardPictures.LastError)));
 		int noIcon = UnlockHelpers.GetDisplayUnlocksEnumerable().Count((Unlock u) => u is Dish d && d.IconPrefab == null);
 		Check("pictures.dish-fallback", noIcon == 0 || CardPictures.MenuItemFallbackCount > 0, noIcon + " dish(es) without an icon prefab, " + CardPictures.MenuItemFallbackCount + " shown with their menu item instead of the card face");
-		SampleTexture("dish_icon_sample.png", (Unlock u) => u is Dish);
-		SampleTexture("dish_menuitem_sample.png", (Unlock u) => u is Dish d && d.IconPrefab == null);
+		SampleTexture("dish_icon_sample.png", (Unlock u) => u is Dish d0 && d0.IconPrefab != null);
+		SampleTexture("dish_menuitem_sample.png", (Unlock u) => u is Dish d && d.IconPrefab == null && d.UnlocksMenuItems != null && d.UnlocksMenuItems.Any((Dish.MenuItem m) => m.Item != null && m.Item.Prefab != null));
 		SampleTexture("card_face_sample.png", (Unlock u) => !(u is Dish));
 	}
 
